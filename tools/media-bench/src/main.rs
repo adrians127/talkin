@@ -82,7 +82,9 @@ fn analyze(path: String) -> Result<()> {
         "Trim the test to two minutes or less"
     );
     let samples = wav.samples::<i16>().collect::<Result<Vec<_>, _>>()?;
-    let (left, right): (Vec<_>, Vec<_>) = samples.chunks_exact(2).map(|p| (p[0], p[1])).unzip();
+    let (frames, remainder) = samples.as_chunks::<2>();
+    ensure!(remainder.is_empty(), "Incomplete stereo frame");
+    let (left, right): (Vec<_>, Vec<_>) = frames.iter().map(|&[l, r]| (l, r)).unzip();
     let values = latency(&left, &right, RATE as usize)?;
     let n = values.len();
     let median = (values[n / 2 - 1] + values[n / 2]) / 2.;
