@@ -2,6 +2,7 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#include <roapi.h>
 #include <d3d11.h>
 #include <dxgi1_2.h>
 #include <mfapi.h>

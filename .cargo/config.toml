@@ -1,0 +1,4 @@
+# LiveKit's prebuilt win-x64 WebRTC uses /MT. Match it in Rust and cc-rs,
+# including test and benchmark executables built outside the Tauri CLI.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
