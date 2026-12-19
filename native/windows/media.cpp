@@ -4,6 +4,9 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
+#include <iphlpapi.h>
+#include <netlistmgr.h>
+#include <netioapi.h>
 #include <roapi.h>
 #include <commctrl.h>
 #include <d3d11.h>
@@ -238,10 +241,6 @@ extern "C" void tk_viewport(void *parent, double x,double y,double w,double h) {
 extern "C" void tk_render(void *, const uint8_t *pixels, unsigned w,unsigned h) {
     try { if (surface) surface->present(pixels,w,h); } catch (...) { surface.reset(); }
 }
-
-#include <iphlpapi.h>
-#include <netlistmgr.h>
-#include <netioapi.h>
 
 // Rust passes two zeroed buffers. COM interfaces stay on this worker.
 extern "C" int tk_network(unsigned index, char *label, char *key, size_t cap) {
