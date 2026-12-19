@@ -1,0 +1,40 @@
+# Windows 11 x64 handoff
+
+The archive contains a local Git bundle and instructions. The bundle includes source, history and lockfiles. Build on Windows to produce the portable ZIP. Dependency caches and binaries for Windows are excluded.
+
+## Prepare the PC
+
+Use a Windows 11 x64 machine with a current NVIDIA driver and a 2560×1440 or larger display for the high resolution trial. Install Git, Visual Studio 2022 Build Tools with Desktop development with C++, MSVC x64 and a Windows 11 SDK with C++/WinRT, WebView2 Runtime, Rust through rustup, Node 24 and pnpm 10.33.4. Use Developer PowerShell for VS with x64 tools. Keep the checkout path short. Leave CARGO_TARGET_DIR and CARGO_BUILD_TARGET unset. Install Chrome for the default Playwright project.
+
+Extract the handoff and run from its directory. Use a new destination directory.
+
+```powershell
+git clone --branch main .\talkin.bundle talkin
+Set-Location talkin
+git remote remove origin
+git log -1 --oneline
+rustup override set stable-x86_64-pc-windows-msvc
+rustup component add clippy rustfmt
+rustc -vV
+node --version
+pnpm --version
+pnpm install --frozen-lockfile
+cargo fetch --locked
+pnpm check
+pnpm test:integration
+pnpm test:e2e
+pnpm bench:video
+pnpm package
+```
+
+Stop at a failed command and keep its output. The first debug and release builds fetch the pinned native WebRTC archive from LiveKit. If Cargo cannot download it, check internet access to GitHub Releases. After building, disconnect internet while keeping the private LAN up.
+
+Extract `target\release\bundle\talkin-win-x64.zip` and launch talkin.exe. This prototype expects WebView2 on the destination. Check that the release opens on the second PC without a developer shell. The build is unsigned. Record any missing runtime, driver, signing or native compilation errors. Windows compilation and the NVIDIA path need hardware validation.
+
+## Connect
+
+Use the [hardware trial](../testing/hardware-trial.md) in the checkout. Select the private network profile for the test LAN. If Windows Firewall prompts, allow the specific test executable on that private network. The host needs inbound TCP 47321 and both peers need dynamic UDP for WebRTC. Keep rules scoped to the local subnet. No router port forwarding or public access is needed. In Privacy & security, check microphone access for desktop apps.
+
+If a call stalls, check that the host is listening, both IPs belong to the same prefix and Wi-Fi client isolation is off. Close other copies before retrying. Check for additional interfaces such as virtual switches. If capture ends after a resolution change, reselect the display. For silent audio check the default Windows input and output and reconnect after changing devices.
+
+To return committed fixes locally, use `git bundle create ..\talkin-return.bundle HEAD`. Copy the bundle back and inspect it on a separate review branch before integrating.

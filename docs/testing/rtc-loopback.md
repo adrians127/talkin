@@ -1,6 +1,8 @@
 # Native media loopback
 
-The Rust tests exchange SDP and trickle ICE in memory. Both libwebrtc peers
+The current Rust tests exchange SDP and trickle ICE via the production
+versioned TCP framing and address filters on loopback. A test-only adapter
+uses the first eligible private interface as the allowed media address. Both libwebrtc peers
 run in one process, using local UDP sockets and synthetic media. They require
 a usable local IPv4 address and permission to bind sockets. No system devices
 or capture permissions are used.
@@ -39,10 +41,33 @@ backend advertised AV1 despite the observed software implementation. The
 prototype prefers H.264 and requests hardware encoding. Treat advertised
 codec lists as hints. Verify the actual runtime implementation in each run.
 
+## Integrated repeats
+
+The initial observations above used in-memory signaling. After adding TCP,
+the same 5-second M1 probe encoded 295 and decoded 294 frames (58.8 fps
+averaged over the nominal source duration). The reported end rate was 60 fps,
+the mean encode time 13.86 ms and the video payload rate 2.35 Mb/s.
+Each end received 500 Opus packets with zero reported loss. The separate
+VideoToolbox probe succeeded for H.264 hardware encode and decode only.
+
+The table measures the debug test executable directly using macOS
+`/usr/bin/time -lp`. CPU seconds include both peers in this process.
+They exclude external services and driver activity. The final fps is a
+short-window measurement. The synthetic source skips ticks under load.
+
+| Run | Wall s | User + system s | Max RSS bytes | Encoded / decoded | Final fps | Mean encode ms |
+| --- | --- | --- | --- | --- | --- | --- |
+| Concurrent browser tests | 5.19 | 0.69 + 0.36 | 100745216 | 275 / 274 | 35 | 10.30 |
+| Standalone repeat | 5.16 | 1.03 + 0.57 | 100548608 | 295 / 294 | 60 | 15.07 |
+
+Both runs reported zero decoded-frame drops and zero audio packet loss.
+The difference merits a longer trial under controlled load. These measurements
+do not establish sustained 60 fps or prove the cause of the variation.
+
 ## Boundaries
 
-These probes bypass TCP, audio devices, desktop capture and native display.
-Windows interoperability, hardware decode, gameplay, CPU/GPU utilization,
+These probes bypass audio devices, desktop capture and native display.
+Windows interoperability, hardware decode, gameplay, full-app CPU/GPU utilization,
 physical audio latency, screen-to-display latency and sustained rates remain
 unverified. The binding's device audio track enables echo cancellation, gain
 control and noise suppression together. The 10/20 ms choice requests the
