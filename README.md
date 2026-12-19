@@ -1,18 +1,18 @@
 # talkin
 
-A local two-computer prototype for measuring WebRTC voice and screen sharing on Apple Silicon and Windows 11 x64. No account, external signaling service, STUN, TURN or telemetry is configured. The first dependency install and platform builds need internet access.
+Open talkin on computers on the same trusted private IPv4 LAN to join one shared voice room. There are no accounts, pairing codes, servers, STUN, TURN or telemetry. Calls work offline. The initial dependency install and platform builds need internet access.
 
-**Use an isolated, trusted LAN.** A host accepts the first compatible peer on the selected subnet. Anyone there could join, hear your microphone and see your shared screen. Signaling does not authenticate identity. The app filters exchanged ICE addresses, but strict native interface confinement is unverified. Disconnect VPNs and other networks during tests.
+**Use a trusted LAN.** Anyone running talkin there can join, hear you and see a shared display. Signaling does not authenticate people. Network identities can be imitated. The app checks the selected local ICE address, but the native binding may gather additional candidates. Use an isolated test network until multi-interface behavior is verified.
 
 ## Start a call
 
-1. Open talkin on both machines. Choose the active private IPv4 interface. Select the same Opus duration on each. Start with 20 ms.
-2. On one computer choose **Host**, approve the LAN and click **Start hosting**. Allow microphone and local network access. The microphone is enabled when the call connects.
-3. On the other choose **Join**, enter the host's displayed IPv4 address, approve the LAN and click **Join call**. Check both peer addresses.
-4. Use **Mute** to silence your microphone. **Share screen** sends the selected display and cursor. A single display is selected automatically. Grant screen recording access if prompted. The receiver opens a native video area automatically.
-5. Use **Stop sharing** before switching presenters. Choose **Leave call** or quit before leaving the machine unattended. Minimizing keeps the call active. This prototype does not implement automatic screen-lock suspension.
+1. Run the same protocol 2 build on every computer. The old Host/Join prototype is incompatible. Approve the network, selecting the physical adapter if necessary. Declining quits. A reliably identified LAN is remembered locally. Otherwise expect another prompt next time.
+2. Allow local network access. The room starts with the microphone idle. You can mute before anyone arrives. When someone joins, allow microphone access to speak. Without access you can listen and watch, then retry.
+3. Choose **Share screen** to present. If necessary choose a monitor and grant screen recording access. One person presents at a time. Double-click the image or use the fullscreen button to expand it. Move the pointer to reveal controls and press Escape to return.
+4. Closing the window keeps the call active. Use the menu bar or tray to restore the window, control the microphone, stop sharing or quit. **Leave call** quits the app. A lock, sleep or lost network ends the session. Rejoining does not restart sharing.
+5. In **Settings**, change your nickname, language, sounds or login startup. **Forget network** leaves the room and removes consent. **Diagnostics** shows live statistics and saves a local JSON report in Downloads. The last 900 samples exclude recordings, images, names and addresses.
 
-To compare test runs, click **Save report** while connected or **Save last report** after leaving. The app writes a JSON file in Downloads. The latest 900 samples stay in memory until the next connection attempt or exit. The report excludes IP addresses, recordings and screen images. See the [measurement procedure](docs/testing/hardware-trial.md).
+If other users are missing, check both builds, subnet, Wi-Fi client isolation and firewall rules. Allow TCP and UDP port 47321 and dynamic WebRTC UDP on the trusted LAN only. Discovery uses 239.255.47.21 with TTL 1 and subnet broadcast. Never forward these ports to the internet.
 
 ## Build from the repository root
 
@@ -42,16 +42,17 @@ The macOS build has an ad hoc signature and no notarization. A different Mac may
 
 ### macOS microphone troubleshooting
 
-Quit any earlier copy of talkin before launching the new app. When you choose **Start hosting** or **Join call**, approve microphone access in the system prompt. If you previously denied it, open **System Settings → Privacy & Security → Microphone**, enable talkin and relaunch the app.
+Quit any earlier copy of talkin before launching the new app. When the first other participant connects, approve microphone access in the system prompt. If you previously denied it, open **System Settings → Privacy & Security → Microphone**, enable talkin and relaunch the app.
 
 Run `node tools/verify-macos.mjs target/release/bundle/macos/talkin.app` to check a local build. The packaging command runs the same check. A hardened build needs the [audio input entitlement](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.security.device.audio-input) in its signature as well as a microphone usage description in the bundled Info.plist.
 
 ## Scope and evidence
 
-This is the foundation and media trial. Cross-machine acceptance is pending. Automatic discovery, mesh calls, remembered networks, device selection, global shortcuts, additional languages and adaptive quality follow the hardware trial. No release tag has been assigned.
+The user confirmed acceptance of the earlier Windows–Mac prototype. The automatic room has its own [hardware validation checklist](docs/testing/hardware-trial.md). The three-second startup and audio latency goals still require measurements. Private trial reports and recordings stay local.
 
+- [Automatic room and network trust](docs/adr/automatic-room.md)
 - [Native pipeline and decisions](docs/adr/native-media.md)
-- [LAN signaling and limitations](docs/adr/manual-lan-signaling.md)
+- [Historical manual signaling](docs/adr/manual-lan-signaling.md)
 - [M1 and RTX 5080 measurements](docs/testing/rtc-loopback.md)
 - [Windows build and transfer](docs/development/windows.md)
 - [Two-machine acceptance procedure](docs/testing/hardware-trial.md)

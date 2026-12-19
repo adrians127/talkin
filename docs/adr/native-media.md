@@ -1,5 +1,7 @@
 # Native two-peer media trial
 
+Historical prototype decision. See [Automatic LAN room](automatic-room.md) for the current design.
+
 ## Scope
 
 The approved sequence requires a Windows to Mac media trial before discovery and the production UI. This branch implements manual host and join with one peer and explicit consent per attempt. It keeps Tauri in the composition root. The Rust session owns the call task, a bounded command queue and a watch snapshot. React polls metadata twice per second. It sends display identifiers and the measured video rectangle through IPC. Rust generates the frontend response types with ts-rs.

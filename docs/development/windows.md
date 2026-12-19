@@ -32,7 +32,7 @@ pnpm test:e2e
 pnpm package
 ```
 
-Launch `target\release\talkin.exe`. Select **Host** on one computer and **Join** on the other. When the test ends, use **Save last report** before reconnecting. The two-machine test instructions are in `docs/testing/hardware-trial.md`. The update adds local report export and keeps the existing signaling protocol.
+Launch `target\release\talkin.exe` on Windows. Use the same protocol 2 build on the Mac. Approve the LAN on both machines. Open Settings → Diagnostics to save a report before quitting. Follow the [hardware trial](../testing/hardware-trial.md).
 
 ## Prepare the PC
 
@@ -82,8 +82,8 @@ Extract `target\release\bundle\talkin-win-x64.zip` and launch talkin.exe. This p
 
 ## Connect
 
-Use the [hardware trial](../testing/hardware-trial.md) in the checkout. Select the private network profile for the test LAN. If Windows Firewall prompts, allow the specific test executable on that private network. The host needs inbound TCP 47321 and both peers need dynamic UDP for WebRTC. Keep rules scoped to the local subnet. No router port forwarding or public access is needed. In Privacy & security, check microphone access for desktop apps.
+Use the [hardware trial](../testing/hardware-trial.md) in the checkout. Select the private network profile for the test LAN. If Windows Firewall prompts, allow the specific test executable on that private network. Every participant needs inbound TCP and UDP 47321 and dynamic UDP for WebRTC. Keep rules scoped to the local subnet. No router port forwarding or public access is needed. In Privacy & security, check microphone access for desktop apps.
 
-If a call stalls, check that the host is listening, both IPs belong to the same prefix and Wi-Fi client isolation is off. Close other copies before retrying. Check for additional interfaces such as virtual switches. If capture ends after a resolution change, reselect the display. For silent audio check the default Windows input and output and reconnect after changing devices.
+If a call stalls, check that both applications have approved the network, both IPs belong to the same prefix and Wi-Fi client isolation is off. Close other copies before retrying. Check for additional interfaces such as virtual switches. If capture ends after a resolution change, reselect the display. For silent audio check the default Windows input and output and reconnect after changing devices.
 
 To return committed fixes locally, use `git bundle create ..\talkin-return.bundle HEAD`. Copy the bundle back and inspect it on a separate review branch before integrating.

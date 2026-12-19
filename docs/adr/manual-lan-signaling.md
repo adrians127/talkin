@@ -1,5 +1,7 @@
 # Manual signaling for the media prototype
 
+Historical prototype decision. See [Automatic LAN room](automatic-room.md) for the current design.
+
 The prototype connects two peers on an explicitly selected IPv4 LAN. Ask on every
 connection. The host listens on TCP 47321 at the selected address, accepts one peer
 from the subnet and creates the offer. The joiner binds the selected local address
