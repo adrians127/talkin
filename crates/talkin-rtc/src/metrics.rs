@@ -45,11 +45,14 @@ impl Metrics {
                     report["rttMs"] = json!(pair.candidate_pair.current_round_trip_time * 1000.0);
                     report["availableBps"] = json!(pair.candidate_pair.available_outgoing_bitrate);
                 }
+                RtcStats::MediaSource(track) if track.source.kind == "audio" => {
+                    report["inputLevel"] = json!(track.audio.audio_level)
+                }
                 RtcStats::InboundRtp(track) => {
                     let stream = &track.inbound;
                     report[format!("{}In", track.stream.kind)] = json!({
                         "codec":codec(&track.stream.codec_id),
-                        "bytes":stream.bytes_received, "packets":track.received.packets_received,
+                        "level":stream.audio_level, "bytes":stream.bytes_received, "packets":track.received.packets_received,
                         "jitterMs":track.received.jitter*1000.0, "lost":track.received.packets_lost,
                         "width":stream.frame_width,"height":stream.frame_height,
                         "fps":stream.frames_per_second, "implementation":stream.decoder_implementation,

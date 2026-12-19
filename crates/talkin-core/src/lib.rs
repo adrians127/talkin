@@ -1,26 +1,30 @@
-//! Single owner for the prototype call. Each attempt has its own watch channel,
-//! so late callbacks from a previous call cannot overwrite a new snapshot.
+//! Session owns consent and room lifetime. A new task and watch channel per
+//! approved attachment isolate late media callbacks from subsequent rooms.
 mod contracts;
+mod room;
 mod trial;
-use anyhow::{bail, ensure, Context, Result};
+
+use anyhow::{ensure, Context, Result};
 pub use contracts::*;
 pub use libwebrtc::video_frame::BoxVideoFrame;
-use std::net::Ipv4Addr;
-use talkin_network::{host, interfaces, join, Signal};
-use talkin_platform::{microphone, Capture};
-use talkin_rtc::Peer;
+use serde::{Deserialize, Serialize};
+use std::{collections::BTreeSet, fs, path::PathBuf, sync::Arc};
+use talkin_network::Interface;
 use tokio::{
     sync::{mpsc, watch},
     task::JoinHandle,
-    time::{interval, timeout, Duration, Instant},
+    time::{Duration, Instant},
 };
 pub use trial::Trial;
+use uuid::Uuid;
 
 pub enum Control {
-    Leave,
     Mute(bool),
     Share(Option<u64>),
+    Retry,
+    Rename(String),
 }
+type Render = Arc<dyn Fn(BoxVideoFrame) + Send + Sync>;
 
 struct Call {
     state: watch::Receiver<Snapshot>,
@@ -33,332 +37,337 @@ impl Drop for Call {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default, Serialize, Deserialize)]
+struct Preferences {
+    settings: Settings,
+    trusted: BTreeSet<String>,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+struct Candidate {
+    lan: Interface,
+    name: String,
+    key: Option<String>,
+    primary: bool,
+    generation: u32,
+}
+fn detect() -> Result<Vec<Candidate>> {
+    let mut candidates: Vec<_> = talkin_network::interfaces()?
+        .into_iter()
+        .filter_map(|lan| {
+            let (name, key, primary) = talkin_platform::network(lan.index)?;
+            Some(Candidate {
+                lan,
+                name,
+                key,
+                primary,
+                generation: talkin_platform::generation(),
+            })
+        })
+        .collect();
+    candidates.sort_by_key(|n| !n.primary);
+    Ok(candidates)
+}
+
 pub struct Session {
-    networks: Vec<talkin_network::Interface>,
+    path: PathBuf,
+    prefs: Preferences,
+    computer: String,
+    candidates: Vec<Candidate>,
+    offers: Vec<Network>,
+    selected: Option<usize>,
+    status: Status,
+    muted: bool,
     call: Option<Call>,
     trial: Trial,
+    retry: Instant,
 }
 
 impl Session {
-    pub fn networks(&mut self) -> Result<Vec<Interface>> {
-        self.networks = interfaces()?;
-        Ok(self
-            .networks
-            .iter()
-            .map(|n| Interface {
-                name: n.name.clone(),
-                ip: n.ip.to_string(),
-                prefix: n.prefix,
-            })
-            .collect())
+    pub fn load(path: PathBuf) -> Self {
+        let prefs = fs::read(&path)
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default();
+        let computer = talkin_platform::computer()
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(40)
+            .collect::<String>();
+        Self {
+            path,
+            prefs,
+            computer: if computer.trim().is_empty() {
+                "talkin".into()
+            } else {
+                computer
+            },
+            candidates: vec![],
+            offers: vec![],
+            selected: None,
+            status: Status::Starting,
+            muted: false,
+            call: None,
+            trial: Trial::default(),
+            retry: Instant::now(),
+        }
     }
-
+    fn save(&self) -> Result<()> {
+        fs::create_dir_all(self.path.parent().context("storage")?)?;
+        let temp = self.path.with_extension("tmp");
+        fs::write(&temp, serde_json::to_vec(&self.prefs)?)?;
+        fs::rename(temp, &self.path)?;
+        Ok(())
+    }
+    fn name(&self) -> String {
+        let nickname = self.prefs.settings.nickname.trim();
+        if nickname.is_empty() {
+            self.computer.clone()
+        } else {
+            nickname.into()
+        }
+    }
+    pub fn settings(&mut self, mut settings: Settings) -> Result<()> {
+        settings.nickname = settings.nickname.trim().into();
+        ensure!(
+            settings.nickname.chars().count() <= 40
+                && !settings.nickname.chars().any(char::is_control),
+            "nickname"
+        );
+        let old = std::mem::replace(&mut self.prefs.settings, settings);
+        if let Err(e) = self.save() {
+            self.prefs.settings = old;
+            return Err(e);
+        }
+        if self.call.is_some()
+            && self.name()
+                != self
+                    .snapshot()
+                    .participants
+                    .first()
+                    .map(|p| p.name.clone())
+                    .unwrap_or_default()
+        {
+            self.control(Control::Rename(self.name()))?;
+        }
+        Ok(())
+    }
     pub fn snapshot(&self) -> Snapshot {
-        let mut snapshot = self
+        let mut s = self
             .call
             .as_ref()
             .map(|c| c.state.borrow().clone())
             .unwrap_or_default();
-        snapshot.samples = self.trial.len();
-        snapshot
+        s.status = self.status;
+        s.samples = self.trial.len();
+        s.settings = self.prefs.settings.clone();
+        s.muted = self.muted;
+        s.network = self.selected.map(|i| self.offers[i].clone());
+        s.networks = self.offers.clone();
+        s
     }
-
     pub fn trial(&self) -> Trial {
         self.trial.clone()
     }
 
-    pub fn connect(
-        &mut self,
-        local: Ipv4Addr,
-        remote: Option<Ipv4Addr>,
-        ptime: u16,
-        consent: bool,
-        render: impl Fn(BoxVideoFrame) + Send + Sync + 'static,
-    ) -> Result<()> {
-        ensure!(consent, "Approve this network before joining");
-        ensure!(matches!(ptime, 10 | 20), "Select 10 or 20 ms");
-        ensure!(
-            matches!(self.snapshot().status, Status::Idle | Status::Error),
-            "Leave the current session first"
-        );
-        let selected = self
-            .networks
-            .iter()
-            .find(|n| n.ip == local)
-            .context("Refresh the network list")?;
-        ensure!(
-            interfaces()?.contains(selected),
-            "Network changed. Refresh and approve the new network."
-        );
-        let approved = selected.clone();
-        let initial = Snapshot {
-            status: if remote.is_some() {
-                Status::Connecting
-            } else {
-                Status::Listening
-            },
-            remote: remote.map(|ip| ip.to_string()),
-            ..Default::default()
+    pub fn control(&mut self, action: Control) -> Result<()> {
+        let call = self.call.as_ref().context("unavailable")?;
+        let mute = if let Control::Mute(value) = &action {
+            Some(*value)
+        } else {
+            None
         };
-        let (updates, state) = watch::channel(initial);
-        let (commands, rx) = mpsc::channel(8);
-        self.trial = Trial::default();
+        call.commands
+            .try_send(action)
+            .map_err(|_| anyhow::anyhow!("unavailable"))?;
+        if let Some(value) = mute {
+            self.muted = value;
+        }
+        Ok(())
+    }
+
+    pub async fn leave(&mut self) {
+        if let Some(mut call) = self.call.take() {
+            call.task.abort();
+            let _ = (&mut call.task).await;
+        }
+        self.selected = None;
+        self.status = Status::Suspended;
+        self.candidates.clear();
+        self.offers.clear();
+    }
+
+    pub fn matches(&self, token: &str) -> bool {
+        self.selected.is_some_and(|i| {
+            self.offers[i].token == token
+                && self.candidates[i].generation == talkin_platform::generation()
+        })
+    }
+
+    pub async fn forget(&mut self) -> Result<()> {
+        let index = self.selected.context("network")?;
+        if let Some(key) = &self.candidates[index].key {
+            self.prefs.trusted.remove(key);
+        }
+        self.leave().await;
+        self.save()
+    }
+
+    pub async fn approve(&mut self, token: &str) -> Result<()> {
+        ensure!(self.status == Status::AwaitingTrust, "network");
+        let index = self
+            .offers
+            .iter()
+            .position(|n| n.token == token)
+            .context("network")?;
+        let observed = detect()?;
+        ensure!(observed == self.candidates, "network");
+        if let Some(key) = &observed[index].key {
+            let inserted = self.prefs.trusted.insert(key.clone());
+            if let Err(error) = self.save() {
+                if inserted {
+                    self.prefs.trusted.remove(key);
+                }
+                return Err(error);
+            }
+        }
+        self.selected = Some(index);
+        self.status = Status::Starting;
+        Ok(())
+    }
+
+    pub async fn refresh<F: Fn(BoxVideoFrame) + Send + Sync + 'static>(
+        &mut self,
+        suspended: bool,
+        renderer: impl FnOnce() -> F,
+    ) {
+        if suspended {
+            self.leave().await;
+            return;
+        }
+        let Ok(found) = detect() else {
+            self.leave().await;
+            self.status = Status::Error;
+            return;
+        };
+        self.reconcile(found).await;
+        let Some(index) = self.selected else { return };
+        if self.call.as_ref().is_some_and(|c| c.task.is_finished()) {
+            self.call = None;
+            self.status = Status::Reconnecting;
+            self.retry = Instant::now() + Duration::from_secs(2);
+        }
+        if self.call.is_some() || Instant::now() < self.retry {
+            return;
+        }
+        let lan = self.candidates[index].lan.clone();
+        let (updates, state) = watch::channel(Snapshot::default());
+        let (commands, rx) = mpsc::channel(16);
         let trial = self.trial();
+        let name = self.name();
+        let muted = self.muted;
+        let render = renderer();
         let task = tokio::spawn(async move {
-            let result = run(approved, remote, ptime, render, rx, &updates, trial).await;
-            updates.send_replace(match result {
-                Ok(()) => Snapshot::default(),
-                Err(error) => Snapshot {
-                    status: Status::Error,
-                    error: Some(error.to_string()),
-                    ..Default::default()
-                },
-            });
+            let _ = room::run(lan, name, muted, Arc::new(render), rx, updates, trial).await;
         });
         self.call = Some(Call {
             state,
             commands,
             task,
         });
-        Ok(())
+        self.status = Status::InRoom;
     }
 
-    pub fn control(&self, action: Control) -> Result<()> {
-        let call = self.call.as_ref().context("No active call")?;
-        ensure!(
-            call.state.borrow().status == Status::Connected,
-            "Wait for the connection"
-        );
-        call.commands
-            .try_send(action)
-            .map_err(|_| anyhow::anyhow!("Call unavailable"))
-    }
-
-    pub async fn leave(&mut self) {
-        if let Some(mut call) = self.call.take() {
-            let connected = call.state.borrow().status == Status::Connected;
-            if connected
-                && call.commands.try_send(Control::Leave).is_ok()
-                && timeout(Duration::from_millis(400), &mut call.task)
-                    .await
-                    .is_ok()
+    async fn reconcile(&mut self, found: Vec<Candidate>) {
+        if self.candidates != found {
+            self.leave().await;
+            self.retry = Instant::now();
+            self.candidates = found;
+            self.offers = self
+                .candidates
+                .iter()
+                .map(|n| Network {
+                    token: Uuid::new_v4().to_string(),
+                    name: format!("{} · {}", n.name, n.lan.ip),
+                    remember: n.key.is_some(),
+                })
+                .collect();
+            let unambiguous = self.candidates.len() == 1
+                || self.candidates.iter().filter(|n| n.primary).count() == 1;
+            if unambiguous
+                && self
+                    .candidates
+                    .first()
+                    .and_then(|n| n.key.as_ref())
+                    .is_some_and(|k| self.prefs.trusted.contains(k))
             {
-                return;
-            }
-            call.task.abort();
-            let _ = (&mut call.task).await;
-        }
-    }
-}
-
-async fn run(
-    approved: talkin_network::Interface,
-    remote: Option<Ipv4Addr>,
-    ptime: u16,
-    render: impl Fn(BoxVideoFrame) + Send + Sync + 'static,
-    mut commands: mpsc::Receiver<Control>,
-    updates: &watch::Sender<Snapshot>,
-    trial: Trial,
-) -> Result<()> {
-    ensure!(
-        tokio::task::spawn_blocking(microphone).await?,
-        "Allow microphone access in system settings and retry"
-    );
-    let local = approved.ip;
-    let mut link = match remote {
-        Some(ip) => join(approved, ip).await?,
-        None => host(approved).await?,
-    };
-    updates.send_modify(|s| {
-        s.remote = Some(link.remote.to_string());
-        s.status = Status::Connecting;
-    });
-    let peer = Peer::new(link.tx.clone(), ptime, render)?;
-    let limit = Duration::from_secs(15);
-    let began = Instant::now();
-    if remote.is_none() {
-        timeout(limit, peer.offer()).await??;
-    }
-    let mut tick = interval(Duration::from_millis(250));
-    let mut stats = interval(Duration::from_secs(1));
-    stats.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    let mut capture: Option<Capture> = None;
-    let mut starting = None;
-    let mut negotiated = false;
-    loop {
-        tokio::select! {
-            _ = tick.tick() => {
-                match peer.state() {
-                    "connected" => {
-                        updates.send_if_modified(|s| {
-                            let changed=s.status!=Status::Connected;
-                            s.status=Status::Connected;
-                            changed
-                        });
-                    }
-                    "connecting" if began.elapsed() < limit => {},
-                    _ => bail!("Media connection lost or timed out. Check UDP access and retry."),
-                }
-                if capture.as_ref().is_some_and(|c| !c.running()) {
-                    capture=None;
-                    peer.sharing(false);
-                    link.tx.try_send(Signal::Sharing(false))?;
-                    updates.send_modify(|s| {
-                        s.sharing=false;
-                        s.error=Some("Capture stopped. Check the display and retry.".into());
-                    });
-                }
-            },
-            _ = stats.tick(), if peer.state()=="connected" => {
-                if let Ok(Ok(report)) = timeout(Duration::from_millis(500),peer.stats()).await {
-                    updates.send_modify(|s| s.stats = summary(&report,ptime,s.sharing,s.receiving));
-                    trial.record(began.elapsed(), ptime, &updates.borrow(), report);
-                }
-            }
-            inbound = link.rx.recv() => match inbound.context("Signaling ended. Check the LAN and reconnect.")? {
-                Signal::Bye => return Ok(()),
-                Signal::Sharing(active) => {
-                    ensure!(negotiated, "Unexpected share notification");
-                    if active && (starting.is_some() || (capture.is_some() && local > link.remote)) {
-                        starting=None;
-                        capture=None;
-                        peer.sharing(false);
-                        link.tx.try_send(Signal::Sharing(false))?;
-                        updates.send_modify(|s| { s.sharing = false; s.preparing = false; });
-                    }
-                    updates.send_modify(|s|s.receiving=active && capture.is_none() && starting.is_none());
-                }
-                msg => {
-                    match &msg {
-                        Signal::Offer(_) if remote.is_some() && !negotiated => negotiated=true,
-                        Signal::Answer(_) if remote.is_none() && !negotiated => negotiated=true,
-                        Signal::Ice{..} if negotiated => {},
-                        _ => bail!("Unexpected signaling sequence"),
-                    }
-                    timeout(limit,peer.signal(msg)).await??;
-                }
-            },
-            command = commands.recv() => match command.context("Session closed")? {
-                Control::Leave => {
-                    peer.mute(true);
-                    peer.sharing(false);
-                    drop(capture);
-                    if link.tx.try_send(Signal::Bye).is_ok() {
-                        link.tx.closed().await;
-                    }
-                    return Ok(());
-                }
-                Control::Mute(muted) => {
-                    peer.mute(muted);
-                    updates.send_modify(|s|s.muted=muted);
-                },
-                Control::Share(None) => {
-                    starting=None;
-                    capture=None;
-                    peer.sharing(false);
-                    link.tx.try_send(Signal::Sharing(false))?;
-                    updates.send_modify(|s| { s.sharing = false; s.preparing = false; });
-                },
-                Control::Share(Some(id)) => {
-                    if updates.borrow().receiving || starting.is_some() || capture.is_some() {
-                        continue;
-                    }
-                    peer.sharing(true);
-                    updates.send_modify(|s| { s.error = None; s.preparing = true; });
-                    starting=Some(Box::pin(Capture::start(id,peer.source())));
-                }
-            },
-            result = async { starting.as_mut().unwrap().await }, if starting.is_some() => {
-                starting=None;
-                match result {
-                    Ok(stream) => {
-                        capture=Some(stream);
-                        link.tx.try_send(Signal::Sharing(true))?;
-                        updates.send_modify(|s| { s.sharing = true; s.preparing = false; });
-                    }
-                    Err(error) => {
-                        peer.sharing(false);
-                        updates.send_modify(|s| { s.error = Some(error.to_string()); s.preparing = false; });
-                    }
-                }
+                self.selected = Some(0);
             }
         }
-    }
-}
-
-fn summary(stats: &serde_json::Value, ptime: u16, sharing: bool, receiving: bool) -> Vec<String> {
-    let metric = |v: &serde_json::Value| {
-        v.as_f64()
-            .map(|n| format!("{n:.1}"))
-            .unwrap_or_else(|| "–".into())
-    };
-    let audio = &stats["audioIn"];
-    let mut lines = vec![format!(
-        "Opus {ptime} ms requested · RTT {} ms · jitter {} ms · lost {}",
-        metric(&stats["rttMs"]),
-        metric(&audio["jitterMs"]),
-        audio["lost"]
-            .as_i64()
-            .map(|v| v.to_string())
-            .unwrap_or_else(|| "–".into())
-    )];
-    for (key, label, active) in [
-        ("videoOut", "Sent", sharing),
-        ("videoIn", "Received", receiving),
-    ] {
-        if !active {
-            continue;
+        if self.selected.is_none() {
+            self.status = if self.candidates.is_empty() {
+                Status::NoNetwork
+            } else {
+                Status::AwaitingTrust
+            };
         }
-        let v = &stats[key];
-        if v["width"].as_u64().unwrap_or_default() == 0 {
-            continue;
-        }
-        let implementation = v["implementation"].as_str().unwrap_or_default();
-        let rate = v["bitrateBps"]
-            .as_f64()
-            .map(|n| format!("{:.2} Mb/s", n / 1e6))
-            .unwrap_or_default();
-        let time = v["encodeMs"]
-            .as_f64()
-            .map(|n| format!(" · {n:.1} ms encode"))
-            .unwrap_or_default();
-        lines.push(format!(
-            "{label} {}×{} · {} fps · {} {implementation} {rate}{time}",
-            v["width"],
-            v["height"],
-            metric(&v["fps"]),
-            v["codec"].as_str().unwrap_or("–")
-        ));
     }
-    lines
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[tokio::test]
-    async fn never_open_devices_or_sockets_without_approval() {
-        let mut session = Session::default();
-        for (consent, ptime) in [(false, 20), (true, 30), (true, 10)] {
-            assert!(session
-                .connect(Ipv4Addr::LOCALHOST, None, ptime, consent, drop)
-                .is_err());
+    fn candidate(key: Option<&str>) -> Candidate {
+        Candidate {
+            lan: Interface {
+                name: "en0".into(),
+                ip: "192.168.1.1".parse().unwrap(),
+                prefix: 24,
+                index: 1,
+            },
+            name: "Wi-Fi".into(),
+            key: key.map(String::from),
+            primary: false,
+            generation: 0,
         }
-        assert!(session.control(Control::Mute(true)).is_err());
-        session.leave().await;
-        assert_eq!(session.snapshot().status, Status::Idle);
     }
-
     #[test]
-    fn report_missing_counters_without_claiming_zero_latency() {
-        let report = summary(
-            &serde_json::json!({"videoOut":{"width":1280,"height":720,"fps":60,"bitrateBps":5100000}}),
-            10,
-            true,
-            false,
+    #[ignore = "Requires a physical LAN with an OS network identity"]
+    fn native_network_identity() {
+        let first = detect().unwrap();
+        assert!(!first.is_empty(), "No physical network");
+        assert!(
+            first.iter().any(|n| n.key.is_some()),
+            "No persistent identity"
         );
-        assert!(report[0].contains("RTT –"));
-        assert!(report[1].contains("5.10 Mb/s"));
+        assert!(first == detect().unwrap(), "Unstable network identity");
+    }
+    #[tokio::test]
+    async fn consent_tracks_identity_and_never_just_address() {
+        let path = std::env::temp_dir().join(format!("talkin-{}.json", Uuid::new_v4()));
+        let mut s = Session::load(path.clone());
+        s.reconcile(vec![]).await;
+        assert_eq!(s.status, Status::NoNetwork);
+        s.reconcile(vec![candidate(None)]).await;
+        assert_eq!(s.status, Status::AwaitingTrust);
+        let token = s.offers[0].token.clone();
+        s.prefs.trusted.insert("a".into());
+        s.save().unwrap();
+        let mut s = Session::load(path.clone());
+        s.reconcile(vec![candidate(Some("a"))]).await;
+        assert_eq!(s.selected, Some(0));
+        s.reconcile(vec![candidate(Some("b"))]).await;
+        assert_eq!(s.selected, None);
+        assert!(s.approve(&token).await.is_err());
+        assert!(s.call.is_none());
+        s.reconcile(vec![candidate(Some("a")), candidate(Some("b"))])
+            .await;
+        assert_eq!(s.selected, None);
+        s.reconcile(vec![candidate(Some("a"))]).await;
+        s.forget().await.unwrap();
+        let mut s = Session::load(path.clone());
+        s.reconcile(vec![candidate(Some("a"))]).await;
+        assert_eq!(s.status, Status::AwaitingTrust);
+        fs::remove_file(path).unwrap();
     }
 }

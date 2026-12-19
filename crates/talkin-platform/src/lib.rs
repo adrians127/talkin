@@ -129,6 +129,7 @@ impl Capture {
     }
     pub async fn start(id: u64, source: NativeVideoSource) -> Result<Self> {
         ensure!(displays().contains(&id), "Display is no longer available");
+        let epoch = generation();
         let (stop, mut cancel) = oneshot::channel();
         let (ready, wait) = oneshot::channel();
         thread::Builder::new()
@@ -143,7 +144,9 @@ impl Capture {
                 if ready.send(()).is_err() {
                     return;
                 }
-                while matches!(cancel.try_recv(), Err(oneshot::error::TryRecvError::Empty)) {
+                while epoch == generation()
+                    && matches!(cancel.try_recv(), Err(oneshot::error::TryRecvError::Empty))
+                {
                     match stream.poll(&source) {
                         Err(_) => break,
                         Ok(frame) => {
@@ -186,4 +189,74 @@ pub unsafe fn render(frame: BoxVideoFrame) {
     buffer.to_argb(VideoFormatType::ARGB, &mut bgra, w * 4, w as i32, h as i32);
     // SAFETY: tk_render copies this BGRA slice into its own storage synchronously.
     unsafe { tk_render(ptr::null_mut(), bgra.as_ptr(), w, h) }
+}
+
+extern "C" {
+    fn tk_network(index: u32, label: *mut u8, key: *mut u8, cap: usize) -> i32;
+    fn tk_computer(label: *mut u8, cap: usize);
+}
+fn string(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes.split(|b| *b == 0).next().unwrap_or_default()).into_owned()
+}
+
+pub fn computer() -> String {
+    let mut buf = [0; 512];
+    // SAFETY: native code writes at most the supplied capacity during this call.
+    unsafe { tk_computer(buf.as_mut_ptr(), buf.len()) }
+    string(&buf)
+}
+
+pub fn network(index: u32) -> Option<(String, Option<String>, bool)> {
+    let (mut name, mut key) = ([0; 512], [0; 512]);
+    // SAFETY: both output buffers have cap bytes and remain valid through return.
+    let kind = unsafe { tk_network(index, name.as_mut_ptr(), key.as_mut_ptr(), name.len()) };
+    let key = string(&key);
+    (kind > 0).then(|| (string(&name), (!key.is_empty()).then_some(key), kind == 2))
+}
+
+extern "C" {
+    fn tk_watch(handle: *mut c_void) -> bool;
+    fn tk_generation() -> u32;
+    fn tk_unwatch();
+    fn tk_suspended() -> bool;
+    fn tk_chime(joined: bool);
+    fn tk_language() -> u32;
+}
+/// # Safety
+/// Install once on the UI thread with the live main window handle.
+pub unsafe fn watch(handle: *mut c_void) -> bool {
+    unsafe { tk_watch(handle) }
+}
+pub fn suspended() -> bool {
+    // SAFETY: reads and acknowledges a process-wide atomic event flag.
+    unsafe { tk_suspended() }
+}
+pub fn chime(joined: bool) {
+    // SAFETY: OS playback uses static names and retains no caller memory.
+    unsafe { tk_chime(joined) }
+}
+pub fn language() -> u32 {
+    // SAFETY: OS lookup returns a numeric code and retains no caller memory.
+    unsafe { tk_language() }
+}
+
+pub fn generation() -> u32 {
+    // SAFETY: reads only the process-wide atomic counter.
+    unsafe { tk_generation() }
+}
+/// # Safety
+/// Call once on the main thread at exit after installing watch.
+pub unsafe fn unwatch() {
+    unsafe { tk_unwatch() }
+}
+
+// A single retained wake-up handles bursts without queuing unbounded callbacks.
+// OS observers own no references to the async runtime or a window.
+static CHANGED: tokio::sync::Notify = tokio::sync::Notify::const_new();
+#[no_mangle]
+extern "C" fn tk_changed() {
+    CHANGED.notify_one();
+}
+pub async fn changed() {
+    CHANGED.notified().await
 }

@@ -15,9 +15,10 @@ const HEARTBEAT: Duration = Duration::from_secs(5);
 #[serde(deny_unknown_fields)]
 struct Hello {
     talkin: u16,
+    id: uuid::Uuid,
 }
 
-const HELLO: Hello = Hello { talkin: 1 };
+pub(crate) const VERSION: u16 = 2;
 
 fn invalid(reason: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, reason)
@@ -45,14 +46,22 @@ async fn write<T: Serialize>(
     writer.write_all(&payload).await
 }
 
-pub(crate) async fn handshake(stream: &mut TcpStream) -> io::Result<()> {
+pub(crate) async fn handshake(stream: &mut TcpStream, id: uuid::Uuid) -> io::Result<uuid::Uuid> {
     stream.set_nodelay(true)?;
     timeout(CONNECT_TIMEOUT, async {
-        write(stream, &HELLO).await?;
-        if read::<Hello>(stream).await?.talkin != HELLO.talkin {
+        write(
+            stream,
+            &Hello {
+                talkin: VERSION,
+                id,
+            },
+        )
+        .await?;
+        let peer = read::<Hello>(stream).await?;
+        if peer.talkin != VERSION || peer.id == id || peer.id.is_nil() {
             return Err(invalid("Incompatible talkin version"));
         }
-        Ok(())
+        Ok(peer.id)
     })
     .await?
 }
@@ -135,9 +144,20 @@ mod tests {
             .await
             .unwrap();
         let (mut host, _) = listener.accept().await.unwrap();
-        write(&mut client, &Hello { talkin: 2 }).await.unwrap();
+        write(
+            &mut client,
+            &Hello {
+                talkin: 1,
+                id: uuid::Uuid::new_v4(),
+            },
+        )
+        .await
+        .unwrap();
         assert_eq!(
-            handshake(&mut host).await.unwrap_err().kind(),
+            handshake(&mut host, uuid::Uuid::new_v4())
+                .await
+                .unwrap_err()
+                .kind(),
             io::ErrorKind::InvalidData
         );
     }

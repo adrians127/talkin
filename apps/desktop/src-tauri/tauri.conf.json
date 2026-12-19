@@ -11,7 +11,7 @@
   },
   "app": {
     "windows": [{
-      "title": "talkin",
+      "title": "talkin", "visible": false,
       "width": 1152, "height": 780,
       "minWidth": 900, "minHeight": 640,
       "backgroundColor": "#111216"

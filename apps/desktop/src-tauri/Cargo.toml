@@ -8,8 +8,10 @@ publish = false
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = [] }
+tauri = { version = "2", features = ["tray-icon"] }
 talkin-core = {path = "../../../crates/talkin-core"}
 talkin-platform = {path = "../../../crates/talkin-platform"}
 tokio.workspace = true
 serde.workspace = true
+tauri-plugin-autostart = "2"
+tauri-plugin-single-instance = "2"

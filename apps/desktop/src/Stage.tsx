@@ -1,31 +1,8 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import {
-  Activity,
-  AudioLines,
-  CircleAlert,
-  Download,
-  MicOff,
-  MonitorUp,
-} from "lucide-react";
-import type { Snapshot } from "@talkin/contracts";
-
-const copy = {
-  idle: [
-    "Talk over your LAN",
-    "Host a call or join someone on the same network.",
-  ],
-  listening: [
-    "Waiting for a peer",
-    "Your microphone will turn on when the call connects.",
-  ],
-  connecting: [
-    "Setting up audio",
-    "Negotiating a direct connection with your peer.",
-  ],
-  connected: ["Voice connected", "Share your display while you talk."],
-  error: ["Call interrupted", "Check your connection and try again."],
-};
+import { Maximize, Minimize, MicOff } from "lucide-react";
+import { Mute, hasPeer } from "./Call";
+import type { Props } from "./session";
 
 function Signal() {
   return (
@@ -68,16 +45,26 @@ function Signal() {
   );
 }
 
-function RemoteVideo({ report }: { report: (message: string) => void }) {
+function RemoteVideo(props: Props) {
+  const { session, run, t } = props;
   const area = useRef<HTMLDivElement>(null);
+  const [full, setFull] = useState(false);
+  const [panel, setPanel] = useState(true);
+  const [failed, setFailed] = useState(false);
+  const presenter = session.participants.find(
+    (p) => p.id === session.presenter,
+  );
+  function toggle() {
+    void run(async () => {
+      await invoke("fullscreen", { enabled: !full });
+      setFull(!full);
+    });
+  }
   useLayoutEffect(() => {
     const element = area.current!;
     function position() {
-      const rect = element.getBoundingClientRect();
-      const { x, y, width, height } = rect;
-      invoke("viewport", { x, y, width, height }).catch((reason) =>
-        report(String(reason)),
-      );
+      const { x, y, width, height } = element.getBoundingClientRect();
+      invoke("viewport", { x, y, width, height }).catch(() => setFailed(true));
     }
     const observer = new ResizeObserver(position);
     observer.observe(element);
@@ -86,124 +73,108 @@ function RemoteVideo({ report }: { report: (message: string) => void }) {
     return () => {
       observer.disconnect();
       window.removeEventListener("resize", position);
-      invoke("viewport", { x: 0, y: 0, width: 0, height: 0 }).catch((reason) =>
-        report(String(reason)),
+      void invoke("viewport", { x: 0, y: 0, width: 0, height: 0 }).catch(
+        () => {},
       );
     };
-  }, [report]);
-  return (
-    <div ref={area} className="video" aria-label="Peer's shared display" />
-  );
-}
-
-function ReportButton({ ended }: { ended: boolean }) {
-  const [saving, setSaving] = useState(false);
-  const [message, setMessage] = useState("");
-  const [error, setError] = useState("");
-
-  async function save() {
-    setSaving(true);
-    setError("");
-    setMessage("");
-    try {
-      const file = await invoke<string>("save_report");
-      setMessage("Saved to Downloads · " + file);
-    } catch (reason) {
-      setError("Could not save report. " + String(reason));
-    } finally {
-      setSaving(false);
+  }, []);
+  useEffect(() => {
+    if (!full) return;
+    let timer: number;
+    function move() {
+      setPanel(true);
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => setPanel(false), 3000);
     }
-  }
-
+    function escape(event: KeyboardEvent) {
+      if (event.key === "Escape")
+        void invoke("fullscreen", { enabled: false })
+          .then(() => setFull(false))
+          .catch(() => setFailed(true));
+    }
+    let sync: number;
+    function resize() {
+      window.clearTimeout(sync);
+      sync = window.setTimeout(
+        () =>
+          void invoke<boolean>("is_fullscreen")
+            .then((active) => {
+              if (!active) setFull(false);
+            })
+            .catch(() => setFailed(true)),
+        600,
+      );
+    }
+    move();
+    window.addEventListener("resize", resize);
+    window.addEventListener("mousemove", move);
+    window.addEventListener("keydown", escape);
+    return () => {
+      window.clearTimeout(timer);
+      window.clearTimeout(sync);
+      window.removeEventListener("resize", resize);
+      window.removeEventListener("mousemove", move);
+      window.removeEventListener("keydown", escape);
+      void invoke("fullscreen", { enabled: false }).catch(() => {});
+    };
+  }, [full]);
   return (
-    <div className="export">
-      <button
-        type="button"
-        onClick={save}
-        disabled={saving}
-        title="Save up to 900 recent samples to Downloads. No recordings, screen images or IP addresses."
-      >
-        <Download size={15} />
-        {saving ? "Saving…" : ended ? "Save last report" : "Save report"}
-      </button>
-      {message && <small aria-live="polite">{message}</small>}
-      {error && <small role="alert">{error}</small>}
-    </div>
+    <main className={full ? "full" : ""}>
+      <div
+        ref={area}
+        className="video"
+        aria-label={t.video}
+        onDoubleClick={toggle}
+      />
+      {(!full || panel) && (
+        <div className="controls">
+          <bdi>{presenter?.name}</bdi>
+          {failed && <span role="alert">{t.failure}</span>}
+          {full && <Mute {...props} />}
+          <button onClick={toggle} aria-label={full ? t.exitFull : t.full}>
+            {full ? <Minimize /> : <Maximize />}
+          </button>
+        </div>
+      )}
+    </main>
   );
 }
 
-export default function Stage({
-  session,
-  report,
-}: {
-  session?: Snapshot;
-  report: (message: string) => void;
-}) {
-  const {
-    status = "idle",
-    stats = [],
-    muted,
-    preparing,
-    sharing,
-    receiving,
-  } = session ?? {};
-  const [title, subtitle] = preparing
-    ? ["Starting screen capture…", "Allow screen recording if prompted."]
-    : copy[status];
+export default function Stage(props: Props) {
+  const { session, t } = props;
+  if (session.receiving) return <RemoteVideo {...props} />;
+  const connected = hasPeer(session);
   return (
     <main>
       <div className="stage">
         <div className="badges">
-          {muted && (
+          {session.muted && (
             <span>
               <MicOff size={16} />
-              Muted
-            </span>
-          )}
-          {sharing && (
-            <span>
-              <MonitorUp size={16} />
-              Sharing your screen
+              {t.muted}
             </span>
           )}
         </div>
-        {receiving ? (
-          <RemoteVideo report={report} />
-        ) : (
-          <div className="message">
-            {status === "error" ? (
-              <CircleAlert className="failure" size={58} />
-            ) : (
-              <Signal />
-            )}
-            <h2>{sharing ? "Screen sharing is on" : title}</h2>
+        <div className="message">
+          <Signal />
+          <h2>
+            {session.preparing
+              ? t.startingShare
+              : session.sharing
+                ? t.sharing
+                : connected
+                  ? t.voice
+                  : t.alone}
+          </h2>
+          {!connected && (
             <p>
-              {sharing ? "Your peer can see the selected display." : subtitle}
+              {session.sharing || session.preparing
+                ? t.waitingShare
+                : t.waiting}
             </p>
-          </div>
-        )}
-      </div>
-      <section className="metrics" aria-label="Session details">
-        <div className="row">
-          <span>
-            <Activity size={17} />{" "}
-            {status === "connected" ? "Live statistics" : "Session details"}
-          </span>
-          <span>
-            <AudioLines size={17} /> Opus · 48 kHz
-          </span>
+          )}
         </div>
-        {stats.length > 0 && (
-          <div className="stats">
-            {stats.map((text, i) => (
-              <div key={i}>{text}</div>
-            ))}
-          </div>
-        )}
-        {(session?.samples ?? 0) > 0 && (
-          <ReportButton key={status} ended={status !== "connected"} />
-        )}
-      </section>
+      </div>
     </main>
   );
 }

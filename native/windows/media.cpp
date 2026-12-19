@@ -1,8 +1,11 @@
 // Windows 11 SDK, C++/WinRT and D3D11. The capture worker owns all WGC objects.
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
+#include <winsock2.h>
+#include <ws2tcpip.h>
 #include <windows.h>
 #include <roapi.h>
+#include <commctrl.h>
 #include <d3d11.h>
 #include <dxgi1_2.h>
 #include <mfapi.h>
@@ -162,15 +165,25 @@ extern "C" int tk_poll(void *handle, const uint8_t **data, unsigned *w, unsigned
 }
 
 // The child window and swap chain are confined to the Tauri UI thread.
+// Hit-test through to WebView2 instead of swallowing clicks on the D3D child.
+static LRESULT CALLBACK videoInput(HWND child, UINT msg, WPARAM w, LPARAM l, UINT_PTR id, DWORD_PTR) {
+    if (msg == WM_NCHITTEST) return HTTRANSPARENT;
+    if (msg == WM_NCDESTROY) RemoveWindowSubclass(child,videoInput,id);
+    return DefSubclassProc(child,msg,w,l);
+}
 struct Surface : Device {
     HWND child = nullptr;
     RECT rect{};
     com_ptr<IDXGISwapChain1> chain;
     unsigned width = 0, height = 0;
     explicit Surface(HWND parent) {
-        child = CreateWindowExW(0,L"STATIC",L"",WS_CHILD|WS_CLIPSIBLINGS,
+        child = CreateWindowExW(WS_EX_TRANSPARENT,L"STATIC",L"",WS_CHILD|WS_CLIPSIBLINGS,
             0,0,1,1,parent,nullptr,GetModuleHandleW(nullptr),nullptr);
         if (!child) throw_last_error();
+        if (!SetWindowSubclass(child,videoInput,1,0)) {
+            DestroyWindow(child);
+            throw_last_error();
+        }
     }
     ~Surface() { if (IsWindow(child)) DestroyWindow(child); }
     void position() {
@@ -224,4 +237,132 @@ extern "C" void tk_viewport(void *parent, double x,double y,double w,double h) {
 }
 extern "C" void tk_render(void *, const uint8_t *pixels, unsigned w,unsigned h) {
     try { if (surface) surface->present(pixels,w,h); } catch (...) { surface.reset(); }
+}
+
+#include <iphlpapi.h>
+#include <netlistmgr.h>
+#include <netioapi.h>
+
+// Rust passes two zeroed buffers. COM interfaces stay on this worker.
+extern "C" int tk_network(unsigned index, char *label, char *key, size_t cap) {
+    MIB_IF_ROW2 row{};
+    row.InterfaceIndex = index;
+    if (GetIfEntry2(&row) != NO_ERROR || !row.InterfaceAndOperStatusFlags.HardwareInterface ||
+        (row.Type != IF_TYPE_ETHERNET_CSMACD && row.Type != IF_TYPE_IEEE80211)) return 0;
+    auto title = to_string(row.Alias);
+    const auto hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    if (SUCCEEDED(hr) || hr == RPC_E_CHANGED_MODE) {
+        try {
+            com_ptr<INetworkListManager> manager;
+            check_hresult(CoCreateInstance(CLSID_NetworkListManager, nullptr, CLSCTX_ALL, IID_PPV_ARGS(manager.put())));
+            com_ptr<IEnumNetworkConnections> connections;
+            check_hresult(manager->GetNetworkConnections(connections.put()));
+            com_ptr<INetworkConnection> connection;
+            ULONG count;
+            while (connections->Next(1, connection.put(), &count) == S_OK) {
+                GUID adapter{}, id{};
+                com_ptr<INetwork> network;
+                if (SUCCEEDED(connection->GetAdapterId(&adapter)) && adapter == row.InterfaceGuid &&
+                    SUCCEEDED(connection->GetNetwork(network.put())) &&
+                    SUCCEEDED(network->GetNetworkId(&id)) && id != GUID_NULL) {
+                    wchar_t guid[40]{};
+                    StringFromGUID2(id,guid,40);
+                    strcpy_s(key,cap,to_string(guid).c_str());
+                    BSTR name = nullptr;
+                    if (SUCCEEDED(network->GetName(&name)) && name) {
+                        title = to_string(name);
+                        SysFreeString(name);
+                    }
+                    break;
+                }
+                connection = nullptr;
+            }
+        } catch (...) {}
+        if (SUCCEEDED(hr)) CoUninitialize();
+    }
+    strcpy_s(label, cap, title.size() < cap ? title.c_str() : "LAN");
+    MIB_IPFORWARD_TABLE2 *routes = nullptr;
+    unsigned best = UINT_MAX, selected = 0;
+    if (GetIpForwardTable2(AF_INET, &routes) == NO_ERROR) {
+        for (ULONG i=0;i<routes->NumEntries;i++) {
+            auto &route = routes->Table[i];
+            if (route.DestinationPrefix.PrefixLength) continue;
+            MIB_IPINTERFACE_ROW nic{};
+            nic.Family = AF_INET;
+            nic.InterfaceIndex = route.InterfaceIndex;
+            if (GetIpInterfaceEntry(&nic) != NO_ERROR) continue;
+            auto cost = route.Metric + nic.Metric;
+            if (cost < best) { best = cost; selected = route.InterfaceIndex; }
+            else if (cost == best) selected = 0;
+        }
+        FreeMibTable(routes);
+    }
+    return selected == index ? 2 : 1;
+}
+extern "C" void tk_computer(char *label, size_t cap) {
+    wchar_t name[MAX_COMPUTERNAME_LENGTH+1]{};
+    DWORD len = ARRAYSIZE(name);
+    if (GetComputerNameW(name,&len)) strcpy_s(label,cap,to_string(name).c_str());
+}
+
+#include <wtsapi32.h>
+
+#include <mmsystem.h>
+static std::atomic_uint suspended{0}, generation{0};
+extern "C" void tk_changed();
+static void suspension(unsigned bit, bool active) {
+    if (active) suspended.fetch_or(bit | 4);
+    else suspended.fetch_and(~bit);
+    ++generation;
+    tk_changed();
+}
+// Attached once on the thread that owns the main HWND. No borrowed pointers.
+static LRESULT CALLBACK lifecycle(HWND window, UINT msg, WPARAM w, LPARAM l, UINT_PTR id, DWORD_PTR) {
+    if (msg == WM_WTSSESSION_CHANGE) {
+        if (w == WTS_SESSION_LOCK || w == WTS_SESSION_UNLOCK) suspension(1,w == WTS_SESSION_LOCK);
+        if (w == WTS_CONSOLE_DISCONNECT || w == WTS_CONSOLE_CONNECT) suspension(8,w == WTS_CONSOLE_DISCONNECT);
+    }
+    if (msg == WM_POWERBROADCAST) {
+        if (w == PBT_APMSUSPEND) suspension(2,true);
+        if (w == PBT_APMRESUMEAUTOMATIC || w == PBT_APMRESUMESUSPEND) suspension(2,false);
+    }
+    if (msg == WM_NCDESTROY) {
+        WTSUnRegisterSessionNotification(window);
+        RemoveWindowSubclass(window,lifecycle,id);
+    }
+    return DefSubclassProc(window,msg,w,l);
+}
+static HANDLE networkEvents = nullptr;
+
+extern "C" unsigned tk_generation() { return generation.load(); }
+static void CALLBACK networkChange(void *, PMIB_UNICASTIPADDRESS_ROW, MIB_NOTIFICATION_TYPE) {
+    ++generation;
+    tk_changed();
+}
+extern "C" void tk_unwatch() {
+    if (networkEvents) CancelMibChangeNotify2(networkEvents);
+    networkEvents = nullptr;
+}
+extern "C" bool tk_watch(void *ptr) {
+    if (NotifyUnicastIpAddressChange(AF_INET,networkChange,nullptr,FALSE,&networkEvents) != NO_ERROR) return false;
+    HWND window = static_cast<HWND>(ptr);
+    if (!SetWindowSubclass(window,lifecycle,1,0) ||
+        !WTSRegisterSessionNotification(window,NOTIFY_FOR_THIS_SESSION)) return false;
+    LPWSTR info = nullptr;
+    DWORD size = 0;
+    if (WTSQuerySessionInformationW(WTS_CURRENT_SERVER_HANDLE,WTS_CURRENT_SESSION,WTSSessionInfoEx,&info,&size)) {
+        auto data = reinterpret_cast<WTSINFOEXW *>(info);
+        if (size >= sizeof(*data) && data->Level == 1 && data->Data.WTSInfoExLevel1.SessionFlags == WTS_SESSIONSTATE_LOCK)
+            suspension(1,true);
+        WTSFreeMemory(info);
+    }
+    return true;
+}
+extern "C" bool tk_suspended() { return suspended.fetch_and(~4u) != 0; }
+extern "C" void tk_chime(bool joined) {
+    PlaySoundW(joined ? L"SystemAsterisk" : L"SystemExclamation",nullptr,SND_ALIAS|SND_ASYNC|SND_NODEFAULT);
+}
+extern "C" unsigned tk_language() {
+    auto lang = PRIMARYLANGID(GetUserDefaultUILanguage());
+    return lang == LANG_POLISH ? 1 : lang == LANG_JAPANESE ? 2 : 0;
 }

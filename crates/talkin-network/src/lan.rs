@@ -5,6 +5,7 @@ use std::{io, net::Ipv4Addr, time::Duration};
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Interface {
     pub name: String,
+    pub index: u32,
     pub ip: Ipv4Addr,
     pub prefix: u8,
 }
@@ -20,7 +21,7 @@ fn mask(prefix: u8) -> u32 {
 }
 
 impl Interface {
-    fn bounds(&self) -> (u32, u32) {
+    pub(crate) fn bounds(&self) -> (u32, u32) {
         let mask = mask(self.prefix);
         (u32::from(self.ip) & mask, u32::from(self.ip) | !mask)
     }
@@ -67,6 +68,7 @@ pub fn interfaces() -> io::Result<Vec<Interface>> {
         let IfAddr::V4(addr) = nic.addr else { continue };
         let lan = Interface {
             name: nic.name,
+            index: nic.index.unwrap_or(0),
             ip: addr.ip,
             prefix: addr.prefixlen,
         };
@@ -104,6 +106,7 @@ mod tests {
     fn lan(address: &str, prefix: u8) -> Interface {
         Interface {
             name: "en0".into(),
+            index: 1,
             ip: address.parse().unwrap(),
             prefix,
         }

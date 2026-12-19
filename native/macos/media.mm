@@ -52,7 +52,8 @@ extern "C" unsigned tk_displays(uint64_t *ids, unsigned cap) {
 @interface Screen : NSObject <SCStreamOutput, SCStreamDelegate> {
 @public
     CVPixelBufferRef latest;
-    BOOL failed;
+    BOOL failed, dirty;
+    CFTimeInterval delivered;
     SCStream *stream;
 }
 @end
@@ -68,6 +69,7 @@ extern "C" unsigned tk_displays(uint64_t *ids, unsigned cap) {
     @synchronized(self) {
         if (latest) CVPixelBufferRelease(latest);
         latest = CVPixelBufferRetain(image);
+        dirty = YES;
     }
 }
 - (void)stream:(SCStream *)s didStopWithError:(NSError *)error {
@@ -129,9 +131,13 @@ extern "C" int tk_poll(void *ptr, void **image) {
     Screen *screen = (__bridge Screen *)ptr;
     @synchronized(screen) {
         if (screen->failed) return -1;
-        *image = screen->latest;
-        screen->latest = nullptr;
-        return *image ? 1 : 0;
+        // Repeat a static screen for late subscribers, retaining just one frame.
+        auto now = CACurrentMediaTime();
+        if (!screen->latest || (!screen->dirty && now - screen->delivered < 0.5)) return 0;
+        screen->dirty = NO;
+        screen->delivered = now;
+        *image = CVPixelBufferRetain(screen->latest);
+        return 1;
     }
 }
 
@@ -144,6 +150,12 @@ extern "C" void tk_stop(void *ptr) {
 }
 
 // Single main window. AppKit operations run only on its main thread.
+// Let WebKit receive pointer movement and double clicks below Metal.
+@interface PresentationView : NSView
+@end
+@implementation PresentationView
+- (NSView *)hitTest:(NSPoint)point { return nil; }
+@end
 static NSView *surface;
 static CAMetalLayer *metal;
 static CIContext *context;
@@ -159,7 +171,7 @@ extern "C" void tk_viewport(void *window, double x, double y, double w, double h
     }
     NSView *parent = host.contentView;
     if (!surface) {
-        surface = [NSView new];
+        surface = [PresentationView new];
         metal = [CAMetalLayer layer];
         metal.device = MTLCreateSystemDefaultDevice();
         metal.framebufferOnly = NO;
@@ -196,5 +208,118 @@ extern "C" void tk_render(void *cv, const uint8_t *bgra, unsigned w, unsigned h)
         [buffer presentDrawable:drawable];
         [buffer commit];
         CGColorSpaceRelease(rgb);
+    }
+}
+
+#import <SystemConfiguration/SystemConfiguration.h>
+#import <net/if.h>
+
+// Copy only physical service metadata. A service UUID identifies an adapter
+// configuration, so it must never be used on its own as network identity.
+extern "C" int tk_network(unsigned index, char *label, char *key, size_t cap) {
+    @autoreleasepool {
+        char device[IF_NAMESIZE];
+        if (!if_indextoname(index, device)) return 0;
+        NSString *name = @(device);
+        NSArray *all = CFBridgingRelease(SCNetworkInterfaceCopyAll());
+        for (id object in all) {
+            SCNetworkInterfaceRef nic = (__bridge SCNetworkInterfaceRef)object;
+            if (![name isEqual:(__bridge NSString *)SCNetworkInterfaceGetBSDName(nic)]) continue;
+            CFStringRef kind = SCNetworkInterfaceGetInterfaceType(nic);
+            if (!kind || !(CFEqual(kind,kSCNetworkInterfaceTypeEthernet) ||
+                          CFEqual(kind,kSCNetworkInterfaceTypeIEEE80211))) continue;
+            NSString *title = (__bridge NSString *)SCNetworkInterfaceGetLocalizedDisplayName(nic);
+            NSDictionary *global = CFBridgingRelease(SCDynamicStoreCopyValue(NULL, CFSTR("State:/Network/Global/IPv4")));
+            NSArray *paths = CFBridgingRelease(SCDynamicStoreCopyKeyList(NULL,
+                CFSTR("State:/Network/Service/[^/]+/IPv4")));
+            for (NSString *path in paths) {
+                NSDictionary *info = CFBridgingRelease(SCDynamicStoreCopyValue(NULL, (__bridge CFStringRef)path));
+                if (![name isEqual:info[@"InterfaceName"]]) continue;
+                NSString *signature = info[@"NetworkSignature"];
+                NSString *mac = info[@"ARPResolvedHardwareAddress"];
+                if (![signature isKindOfClass:NSString.class] || ![mac isKindOfClass:NSString.class] ||
+                    ![info[@"ARPResolvedIPAddress"] isEqual:info[@"Router"]] ||
+                    ![signature.lowercaseString containsString:
+                        [@"ipv4.routerhardwareaddress=" stringByAppendingString:mac.lowercaseString]] ||
+                    [mac rangeOfString:@"^([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$"
+                               options:NSRegularExpressionSearch].location == NSNotFound ||
+                    [mac isEqual:@"00:00:00:00:00:00"] ||
+                    [signature lengthOfBytesUsingEncoding:NSUTF8StringEncoding] >= cap) continue;
+                strlcpy(key, signature.UTF8String, cap);
+                break;
+            }
+            strlcpy(label, (title ?: name).UTF8String, cap);
+            return [global[@"PrimaryInterface"] isEqual:name] ? 2 : 1;
+        }
+        return 0;
+    }
+}
+
+extern "C" void tk_computer(char *label, size_t cap) {
+    @autoreleasepool {
+        NSString *name = CFBridgingRelease(SCDynamicStoreCopyComputerName(NULL,NULL));
+        strlcpy(label, (name ?: @"Mac").UTF8String, cap);
+    }
+}
+
+// Observers have process lifetime and capture no window or Rust references.
+// Latch even a short sleep until the session owner has observed it.
+#include <atomic>
+static std::atomic_uint suspended{0}, generation{0};
+extern "C" void tk_changed();
+static void suspension(unsigned bit, bool active) {
+    if (active) suspended.fetch_or(bit | 4);
+    else suspended.fetch_and(~bit);
+    ++generation;
+    tk_changed();
+}
+
+extern "C" unsigned tk_generation() { return generation.load(); }
+static SCDynamicStoreRef store;
+extern "C" bool tk_watch(void *) {
+    store = SCDynamicStoreCreate(NULL,CFSTR("talkin"),[](SCDynamicStoreRef,CFArrayRef,void *) {
+        ++generation;
+        tk_changed();
+    },NULL);
+    NSArray *patterns = @[@"State:/Network/Service/[^/]+/IPv4", @"State:/Network/Interface/[^/]+/Link",
+                          @"State:/Network/Interface/[^/]+/AirPort"];
+    if (!store || !SCDynamicStoreSetNotificationKeys(store,NULL,(__bridge CFArrayRef)patterns) ||
+        !SCDynamicStoreSetDispatchQueue(store,dispatch_get_main_queue())) return false;
+    auto workspace = NSWorkspace.sharedWorkspace.notificationCenter;
+    auto distributed = NSDistributedNotificationCenter.defaultCenter;
+    NSDictionary *session = CFBridgingRelease(CGSessionCopyCurrentDictionary());
+    if ([session[@"CGSSessionScreenIsLocked"] boolValue]) suspension(1,true);
+    [distributed addObserverForName:@"com.apple.screenIsLocked" object:nil queue:nil
+        usingBlock:^(NSNotification *) { suspension(1,true); }];
+    [distributed addObserverForName:@"com.apple.screenIsUnlocked" object:nil queue:nil
+        usingBlock:^(NSNotification *) { suspension(1,false); }];
+    [workspace addObserverForName:NSWorkspaceWillSleepNotification object:nil queue:nil
+        usingBlock:^(NSNotification *) { suspension(2,true); }];
+    [workspace addObserverForName:NSWorkspaceDidWakeNotification object:nil queue:nil
+        usingBlock:^(NSNotification *) { suspension(2,false); }];
+    [workspace addObserverForName:NSWorkspaceSessionDidResignActiveNotification object:nil queue:nil
+        usingBlock:^(NSNotification *) { suspension(8,true); }];
+    [workspace addObserverForName:NSWorkspaceSessionDidBecomeActiveNotification object:nil queue:nil
+        usingBlock:^(NSNotification *) { suspension(8,false); }];
+    return true;
+}
+extern "C" bool tk_suspended() { return suspended.fetch_and(~4u) != 0; }
+extern "C" void tk_chime(bool joined) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [[NSSound soundNamed:joined ? @"Pop" : @"Tink"] play];
+    });
+}
+extern "C" unsigned tk_language() {
+    @autoreleasepool {
+        NSString *lang = NSLocale.preferredLanguages.firstObject;
+        return [lang hasPrefix:@"pl"] ? 1 : [lang hasPrefix:@"ja"] ? 2 : 0;
+    }
+}
+
+extern "C" void tk_unwatch() {
+    if (store) {
+        SCDynamicStoreSetDispatchQueue(store,NULL);
+        CFRelease(store);
+        store = nullptr;
     }
 }
