@@ -1,4 +1,4 @@
-//! Two-peer, manually approved LAN signaling for the media prototype.
+//! Discovery and per-peer signaling on one approved IPv4 network.
 
 use serde::{Deserialize, Serialize};
 
@@ -17,23 +17,33 @@ pub enum Signal {
         mid: String,
         index: u32,
     },
+    Profile {
+        name: String,
+        muted: bool,
+    },
     Sharing(bool),
     Bye,
 }
 
+mod discovery;
+pub use discovery::Discovery;
 mod lan;
 mod policy;
 mod wire;
 
 pub use lan::{interfaces, Interface};
 
+#[cfg(feature = "test-loopback")]
 use std::io;
-use std::net::{IpAddr, Ipv4Addr};
+use std::net::Ipv4Addr;
 use std::time::Duration;
-use tokio::net::{TcpListener, TcpSocket, TcpStream};
+use tokio::net::TcpStream;
 use tokio::sync::mpsc;
-use tokio::time::timeout;
 
+#[cfg(any(test, feature = "test-loopback"))]
+use tokio::net::TcpListener;
+#[cfg(test)]
+use tokio::time::timeout;
 pub const PORT: u16 = 47321;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -44,49 +54,6 @@ pub struct Link {
     pub remote: Ipv4Addr,
     pub tx: mpsc::Sender<Signal>,
     pub rx: mpsc::Receiver<Signal>,
-}
-
-/// Call only with an explicitly approved local address. The host offers SDP.
-pub async fn host(lan: Interface) -> io::Result<Link> {
-    lan.check()?;
-    let local = lan.ip;
-    let listener = TcpListener::bind((local, PORT)).await?;
-    tokio::select! {
-        err = lan.changed() => Err(err),
-        result = async {
-            loop {
-                let (mut stream, addr) = listener.accept().await?;
-                let IpAddr::V4(remote) = addr.ip() else {continue};
-                if lan.includes_peer(remote) && wire::handshake(&mut stream).await.is_ok() {
-                    lan.check()?;
-                    return Ok(attach(stream, lan.clone(), remote));
-                }
-            }
-        } => result,
-    }
-}
-
-/// Call only with an explicitly approved local address. No DNS or fallback routes.
-pub async fn join(lan: Interface, remote: Ipv4Addr) -> io::Result<Link> {
-    lan.check()?;
-    let local = lan.ip;
-    if !lan.includes_peer(remote) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "Peer is outside the approved LAN or is not a distinct host",
-        ));
-    }
-    let socket = TcpSocket::new_v4()?;
-    socket.bind((local, 0).into())?;
-    tokio::select! {
-        err = lan.changed() => Err(err),
-        result = async {
-            let mut stream = timeout(CONNECT_TIMEOUT, socket.connect((remote, PORT).into())).await??;
-            wire::handshake(&mut stream).await?;
-            lan.check()?;
-            Ok(attach(stream, lan.clone(), remote))
-        } => result,
-    }
 }
 
 fn attach(stream: TcpStream, lan: Interface, remote: Ipv4Addr) -> Link {
@@ -117,7 +84,10 @@ pub async fn test_pair(lan: Interface) -> io::Result<(Link, Link)> {
     if addr != client.local_addr()? {
         return Err(io::Error::other("Unexpected loopback client"));
     }
-    tokio::try_join!(wire::handshake(&mut server), wire::handshake(&mut client))?;
+    tokio::try_join!(
+        wire::handshake(&mut server, uuid::Uuid::new_v4()),
+        wire::handshake(&mut client, uuid::Uuid::new_v4())
+    )?;
     let ip = lan.ip;
     Ok((attach(server, lan.clone(), ip), attach(client, lan, ip)))
 }
@@ -132,6 +102,7 @@ mod tests {
         let ip = Ipv4Addr::LOCALHOST;
         let lan = Interface {
             name: "test".into(),
+            index: 1,
             ip,
             prefix: 8,
         };
@@ -140,7 +111,11 @@ mod tests {
             .await
             .unwrap();
         let (mut host, _) = listener.accept().await.unwrap();
-        tokio::try_join!(wire::handshake(&mut host), wire::handshake(&mut client)).unwrap();
+        tokio::try_join!(
+            wire::handshake(&mut host, uuid::Uuid::new_v4()),
+            wire::handshake(&mut client, uuid::Uuid::new_v4())
+        )
+        .unwrap();
         let mut a = attach(host, lan.clone(), ip);
         let mut b = attach(client, lan, ip);
         a.tx.send(Signal::Offer("v=0\r\n".into())).await.unwrap();

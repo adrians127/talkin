@@ -102,6 +102,13 @@ fn sanitize_sdp(sdp: &str, sender: Ipv4Addr) -> io::Result<String> {
 /// Apply the same rules in both directions, including embedded SDP candidates.
 pub(crate) fn filter(mut signal: Signal, sender: Ipv4Addr) -> io::Result<Option<Signal>> {
     match &mut signal {
+        Signal::Profile { name, .. }
+            if name.trim().is_empty()
+                || name.chars().count() > 40
+                || name.chars().any(char::is_control) =>
+        {
+            return Err(malformed())
+        }
         Signal::Offer(sdp) | Signal::Answer(sdp) => *sdp = sanitize_sdp(sdp, sender)?,
         Signal::Ice {
             candidate,
