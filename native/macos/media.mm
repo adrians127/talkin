@@ -198,3 +198,43 @@ extern "C" void tk_render(void *cv, const uint8_t *bgra, unsigned w, unsigned h)
         CGColorSpaceRelease(rgb);
     }
 }
+
+#import <SystemConfiguration/SystemConfiguration.h>
+#import <net/if.h>
+
+// Copy only physical service metadata. A service UUID identifies an adapter
+// configuration, so it must never be used on its own as network identity.
+extern "C" int tk_network(unsigned index, char *label, char *key, size_t cap) {
+    @autoreleasepool {
+        char device[IF_NAMESIZE];
+        if (!if_indextoname(index, device)) return 0;
+        NSString *name = @(device);
+        NSArray *all = CFBridgingRelease(SCNetworkInterfaceCopyAll());
+        for (id object in all) {
+            SCNetworkInterfaceRef nic = (__bridge SCNetworkInterfaceRef)object;
+            if (![name isEqual:(__bridge NSString *)SCNetworkInterfaceGetBSDName(nic)]) continue;
+            CFStringRef kind = SCNetworkInterfaceGetInterfaceType(nic);
+            if (!kind || !(CFEqual(kind,kSCNetworkInterfaceTypeEthernet) ||
+                          CFEqual(kind,kSCNetworkInterfaceTypeIEEE80211))) continue;
+            NSString *title = (__bridge NSString *)SCNetworkInterfaceGetLocalizedDisplayName(nic);
+            NSDictionary *global = CFBridgingRelease(SCDynamicStoreCopyValue(NULL, CFSTR("State:/Network/Global/IPv4")));
+            NSString *path = [NSString stringWithFormat:@"State:/Network/Interface/%@/IPv4",name];
+            NSDictionary *info = CFBridgingRelease(SCDynamicStoreCopyValue(NULL, (__bridge CFStringRef)path));
+            NSString *signature = info[@"NetworkSignature"];
+            if ([signature isKindOfClass:NSString.class] &&
+                [signature rangeOfString:@"IPv4.RouterHardwareAddress="].location != NSNotFound &&
+                [signature lengthOfBytesUsingEncoding:NSUTF8StringEncoding] < cap)
+                strlcpy(key, signature.UTF8String, cap);
+            strlcpy(label, (title ?: name).UTF8String, cap);
+            return [global[@"PrimaryInterface"] isEqual:name] ? 2 : 1;
+        }
+        return 0;
+    }
+}
+
+extern "C" void tk_computer(char *label, size_t cap) {
+    @autoreleasepool {
+        NSString *name = CFBridgingRelease(SCDynamicStoreCopyComputerName(NULL,NULL));
+        strlcpy(label, (name ?: @"Mac").UTF8String, cap);
+    }
+}

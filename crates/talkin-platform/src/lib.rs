@@ -187,3 +187,26 @@ pub unsafe fn render(frame: BoxVideoFrame) {
     // SAFETY: tk_render copies this BGRA slice into its own storage synchronously.
     unsafe { tk_render(ptr::null_mut(), bgra.as_ptr(), w, h) }
 }
+
+extern "C" {
+    fn tk_network(index: u32, label: *mut u8, key: *mut u8, cap: usize) -> i32;
+    fn tk_computer(label: *mut u8, cap: usize);
+}
+fn string(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes.split(|b| *b == 0).next().unwrap_or_default()).into_owned()
+}
+
+pub fn computer() -> String {
+    let mut buf = [0; 512];
+    // SAFETY: native code writes at most the supplied capacity during this call.
+    unsafe { tk_computer(buf.as_mut_ptr(), buf.len()) }
+    string(&buf)
+}
+
+pub fn network(index: u32) -> Option<(String, Option<String>, bool)> {
+    let (mut name, mut key) = ([0; 512], [0; 512]);
+    // SAFETY: both output buffers have cap bytes and remain valid through return.
+    let kind = unsafe { tk_network(index, name.as_mut_ptr(), key.as_mut_ptr(), name.len()) };
+    let key = string(&key);
+    (kind > 0).then(|| (string(&name), (!key.is_empty()).then_some(key), kind == 2))
+}

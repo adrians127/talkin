@@ -1,6 +1,8 @@
 // Windows 11 SDK, C++/WinRT and D3D11. The capture worker owns all WGC objects.
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
+#include <winsock2.h>
+#include <ws2tcpip.h>
 #include <windows.h>
 #include <roapi.h>
 #include <d3d11.h>
@@ -224,4 +226,70 @@ extern "C" void tk_viewport(void *parent, double x,double y,double w,double h) {
 }
 extern "C" void tk_render(void *, const uint8_t *pixels, unsigned w,unsigned h) {
     try { if (surface) surface->present(pixels,w,h); } catch (...) { surface.reset(); }
+}
+
+#include <iphlpapi.h>
+#include <netlistmgr.h>
+#include <netioapi.h>
+
+// Rust passes two zeroed buffers. COM interfaces stay on this worker.
+extern "C" int tk_network(unsigned index, char *label, char *key, size_t cap) {
+    MIB_IF_ROW2 row{};
+    row.InterfaceIndex = index;
+    if (GetIfEntry2(&row) != NO_ERROR || !row.InterfaceAndOperStatusFlags.HardwareInterface ||
+        (row.Type != IF_TYPE_ETHERNET_CSMACD && row.Type != IF_TYPE_IEEE80211)) return 0;
+    auto title = to_string(row.Alias);
+    const auto hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    if (SUCCEEDED(hr) || hr == RPC_E_CHANGED_MODE) {
+        try {
+            com_ptr<INetworkListManager> manager;
+            check_hresult(CoCreateInstance(CLSID_NetworkListManager, nullptr, CLSCTX_ALL, IID_PPV_ARGS(manager.put())));
+            com_ptr<IEnumNetworkConnections> connections;
+            check_hresult(manager->GetNetworkConnections(connections.put()));
+            com_ptr<INetworkConnection> connection;
+            ULONG count;
+            while (connections->Next(1, connection.put(), &count) == S_OK) {
+                GUID adapter{}, id{};
+                com_ptr<INetwork> network;
+                if (SUCCEEDED(connection->GetAdapterId(&adapter)) && adapter == row.InterfaceGuid &&
+                    SUCCEEDED(connection->GetNetwork(network.put())) &&
+                    SUCCEEDED(network->GetNetworkId(&id)) && id != GUID_NULL) {
+                    wchar_t guid[40]{};
+                    StringFromGUID2(id,guid,40);
+                    strcpy_s(key,cap,to_string(guid).c_str());
+                    BSTR name = nullptr;
+                    if (SUCCEEDED(network->GetName(&name)) && name) {
+                        title = to_string(name);
+                        SysFreeString(name);
+                    }
+                    break;
+                }
+                connection = nullptr;
+            }
+        } catch (...) {}
+        if (SUCCEEDED(hr)) CoUninitialize();
+    }
+    strcpy_s(label, cap, title.size() < cap ? title.c_str() : "LAN");
+    MIB_IPFORWARD_TABLE2 *routes = nullptr;
+    unsigned best = UINT_MAX, selected = 0;
+    if (GetIpForwardTable2(AF_INET, &routes) == NO_ERROR) {
+        for (ULONG i=0;i<routes->NumEntries;i++) {
+            auto &route = routes->Table[i];
+            if (route.DestinationPrefix.PrefixLength) continue;
+            MIB_IPINTERFACE_ROW nic{};
+            nic.Family = AF_INET;
+            nic.InterfaceIndex = route.InterfaceIndex;
+            if (GetIpInterfaceEntry(&nic) != NO_ERROR) continue;
+            auto cost = route.Metric + nic.Metric;
+            if (cost < best) { best = cost; selected = route.InterfaceIndex; }
+            else if (cost == best) selected = 0;
+        }
+        FreeMibTable(routes);
+    }
+    return selected == index ? 2 : 1;
+}
+extern "C" void tk_computer(char *label, size_t cap) {
+    wchar_t name[MAX_COMPUTERNAME_LENGTH+1]{};
+    DWORD len = ARRAYSIZE(name);
+    if (GetComputerNameW(name,&len)) strcpy_s(label,cap,to_string(name).c_str());
 }

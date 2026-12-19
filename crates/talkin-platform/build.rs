@@ -11,6 +11,7 @@ fn main() {
                 .flag("-mmacosx-version-min=14.0");
             for framework in [
                 "AppKit",
+                "SystemConfiguration",
                 "AVFoundation",
                 "ScreenCaptureKit",
                 "CoreMedia",
@@ -37,6 +38,9 @@ fn main() {
                 "mfuuid",
                 "ole32",
                 "user32",
+                "oleaut32",
+                "uuid",
+                "iphlpapi",
             ] {
                 println!("cargo:rustc-link-lib={lib}");
             }
