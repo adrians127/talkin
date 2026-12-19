@@ -1,0 +1,10 @@
+[package]
+name = "media-bench"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+anyhow.workspace = true
+hound = "3"
+serde_json.workspace = true
+talkin-platform = { path = "../../crates/talkin-platform" }

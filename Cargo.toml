@@ -1,0 +1,16 @@
+[workspace]
+members = ["apps/desktop/src-tauri", "crates/*", "tools/media-bench"]
+resolver = "2"
+
+[workspace.dependencies]
+anyhow = "1"
+tokio = { version = "1", features = ["macros","time","rt-multi-thread","sync"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+libwebrtc = "=0.5.1"
+
+[profile.dev]
+debug = 0
+
+[profile.release]
+strip = "debuginfo"

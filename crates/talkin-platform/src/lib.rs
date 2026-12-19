@@ -1,0 +1,189 @@
+//! Native capture is thread-affine. Only decoded frames cross into the UI thread.
+use anyhow::{bail, ensure, Result};
+use libwebrtc::{
+    video_frame::{BoxVideoFrame, VideoFormatType, VideoFrame, VideoRotation},
+    video_source::native::NativeVideoSource,
+};
+use std::{ffi::c_void, ptr, thread, time::Duration};
+use tokio::sync::oneshot;
+
+extern "C" {
+    fn tk_microphone() -> bool;
+    fn tk_codecs() -> u32;
+    fn tk_displays(ids: *mut u64, cap: u32) -> u32;
+    fn tk_start(id: u64) -> *mut c_void;
+    fn tk_stop(handle: *mut c_void);
+    #[cfg(target_os = "macos")]
+    fn tk_poll(handle: *mut c_void, image: *mut *mut c_void) -> i32;
+    #[cfg(windows)]
+    fn tk_poll(
+        handle: *mut c_void,
+        image: *mut *const u8,
+        width: *mut u32,
+        height: *mut u32,
+        stride: *mut u32,
+    ) -> i32;
+    fn tk_viewport(window: *mut c_void, x: f64, y: f64, w: f64, h: f64);
+    fn tk_render(cv: *mut c_void, bgra: *const u8, w: u32, h: u32);
+}
+
+pub fn microphone() -> bool {
+    // SAFETY: blocking permission check without borrowed arguments.
+    unsafe { tk_microphone() }
+}
+
+pub fn capabilities() -> Vec<String> {
+    // SAFETY: native probe owns its sessions and returns a bit mask.
+    let bits = unsafe { tk_codecs() };
+    ["H.264", "VP9", "AV1"]
+        .iter()
+        .enumerate()
+        .map(|(i, name)| {
+            let has = |bit: u32| {
+                if bits & (bit << (2 * i)) != 0 {
+                    "yes"
+                } else {
+                    "no"
+                }
+            };
+            format!(
+                "{name} hardware advertised: encode {}, decode {}",
+                has(1),
+                has(2)
+            )
+        })
+        .collect()
+}
+
+pub fn displays() -> Vec<u64> {
+    let mut ids = [0; 32];
+    // SAFETY: both implementations bound their writes to cap and retain no pointer.
+    let n = unsafe { tk_displays(ids.as_mut_ptr(), ids.len() as u32) };
+    ids[..n as usize].to_vec()
+}
+
+struct Stream(*mut c_void);
+impl Drop for Stream {
+    fn drop(&mut self) {
+        // SAFETY: created successfully on this worker and released exactly once.
+        unsafe { tk_stop(self.0) }
+    }
+}
+
+impl Stream {
+    #[cfg(target_os = "macos")]
+    fn poll(&self, source: &NativeVideoSource) -> Result<bool> {
+        let mut cv = ptr::null_mut();
+        // SAFETY: tk_poll transfers a retained CVPixelBuffer on success.
+        let result = unsafe { tk_poll(self.0, &mut cv) };
+        ensure!(result >= 0, "Display capture was interrupted");
+        if result == 0 {
+            return Ok(false);
+        }
+        // SAFETY: webrtc-sys 0.4.1 consumes the transferred +1 reference.
+        let image =
+            unsafe { libwebrtc::video_frame::native::NativeBuffer::from_cv_pixel_buffer(cv) };
+        source.capture_frame(&VideoFrame::new(VideoRotation::VideoRotation0, image));
+        Ok(true)
+    }
+
+    #[cfg(windows)]
+    fn poll(&self, source: &NativeVideoSource) -> Result<bool> {
+        use libwebrtc::{native::yuv_helper::argb_to_i420, video_frame::I420Buffer};
+        let (mut data, mut w, mut h, mut pitch) = (ptr::null(), 0, 0, 0);
+        // SAFETY: valid out parameters, handle remains owned by this thread.
+        let result = unsafe { tk_poll(self.0, &mut data, &mut w, &mut h, &mut pitch) };
+        ensure!(result >= 0, "Display capture was interrupted");
+        if result == 0 {
+            return Ok(false);
+        }
+        ensure!(
+            w > 0 && h > 0 && w <= 16384 && h <= 16384 && pitch >= 4 * w && pitch <= 131072,
+            "Invalid texture"
+        );
+        // SAFETY: the staging texture stays mapped until the next poll or stop.
+        let pixels = unsafe { std::slice::from_raw_parts(data, (pitch * h) as usize) };
+        let mut buffer = I420Buffer::new(w, h);
+        let (sy, su, sv) = buffer.strides();
+        let (y, u, v) = buffer.data_mut();
+        argb_to_i420(pixels, pitch, y, sy, u, su, v, sv, w as i32, h as i32);
+        if w > 2560 || h > 1440 {
+            let ratio = (2560. / w as f64).min(1440. / h as f64);
+            buffer = buffer.scale(
+                (w as f64 * ratio) as i32 & !1,
+                (h as f64 * ratio) as i32 & !1,
+            );
+        }
+        source.capture_frame(&VideoFrame::new(VideoRotation::VideoRotation0, buffer));
+        Ok(true)
+    }
+}
+
+/// Dropping this sender also cancels a start in progress.
+pub struct Capture {
+    _stop: oneshot::Sender<()>,
+}
+impl Capture {
+    pub fn running(&self) -> bool {
+        !self._stop.is_closed()
+    }
+    pub async fn start(id: u64, source: NativeVideoSource) -> Result<Self> {
+        ensure!(displays().contains(&id), "Display is no longer available");
+        let (stop, mut cancel) = oneshot::channel();
+        let (ready, wait) = oneshot::channel();
+        thread::Builder::new()
+            .name("screen-capture".into())
+            .spawn(move || {
+                // SAFETY: tk_start checks the monitor ID. The handle never leaves this worker.
+                let handle = unsafe { tk_start(id) };
+                if handle.is_null() {
+                    return;
+                }
+                let stream = Stream(handle);
+                if ready.send(()).is_err() {
+                    return;
+                }
+                while matches!(cancel.try_recv(), Err(oneshot::error::TryRecvError::Empty)) {
+                    match stream.poll(&source) {
+                        Err(_) => break,
+                        Ok(frame) => {
+                            thread::sleep(Duration::from_millis(if frame { 12 } else { 2 }))
+                        }
+                    }
+                }
+            })?;
+        if wait.await.is_err() {
+            bail!("Cannot capture this display. Check Screen Recording permission and restart talkin.")
+        }
+        Ok(Self { _stop: stop })
+    }
+}
+
+/// # Safety
+/// Caller must pass a live NSWindow or HWND on the single UI thread.
+pub unsafe fn viewport(window: *mut c_void, rect: [f64; 4]) {
+    unsafe { tk_viewport(window, rect[0], rect[1], rect[2], rect[3]) }
+}
+
+/// # Safety
+/// Only call on the same UI thread as viewport.
+pub unsafe fn render(frame: BoxVideoFrame) {
+    let buffer = frame.buffer;
+    let (w, h) = (buffer.width(), buffer.height());
+    if w == 0 || h == 0 || w > 8192 || h > 8192 {
+        return;
+    }
+    #[cfg(target_os = "macos")]
+    if let Some(native) = buffer.as_native() {
+        let cv = native.get_cv_pixel_buffer();
+        if !cv.is_null() {
+            // SAFETY: the frame keeps the pixel buffer alive for the call.
+            unsafe { tk_render(cv, ptr::null(), w, h) }
+            return;
+        }
+    }
+    let mut bgra = vec![0; (w * h * 4) as usize];
+    buffer.to_argb(VideoFormatType::ARGB, &mut bgra, w * 4, w as i32, h as i32);
+    // SAFETY: tk_render copies this BGRA slice into its own storage synchronously.
+    unsafe { tk_render(ptr::null_mut(), bgra.as_ptr(), w, h) }
+}
