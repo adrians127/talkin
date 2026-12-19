@@ -1,0 +1,45 @@
+name: Windows package
+
+on:
+  push:
+    branches: [ci/windows-package]
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Commit or tag to package
+        required: true
+        default: main
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: windows-2022
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || 'main' }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Install build tools and dependencies
+        run: |
+          git rev-parse HEAD
+          npm install --global pnpm@10.33.4
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          pnpm install --frozen-lockfile
+      - run: pnpm package
+      - name: Verify the archived executable
+        run: |
+          Expand-Archive target/release/bundle/talkin-win-x64.zip -DestinationPath verified
+          if ((Get-FileHash verified/talkin.exe).Hash -ne (Get-FileHash target/release/talkin.exe).Hash) {
+            throw 'Archived executable differs from the release build'
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: talkin-win-x64
+          path: target/release/bundle/talkin-win-x64.zip
+          if-no-files-found: error
