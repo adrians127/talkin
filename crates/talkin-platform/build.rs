@@ -12,6 +12,7 @@ fn main() {
             for framework in [
                 "AppKit",
                 "SystemConfiguration",
+                "CoreGraphics",
                 "AVFoundation",
                 "ScreenCaptureKit",
                 "CoreMedia",
@@ -38,6 +39,9 @@ fn main() {
                 "mfuuid",
                 "ole32",
                 "user32",
+                "wtsapi32",
+                "comctl32",
+                "winmm",
                 "oleaut32",
                 "uuid",
                 "iphlpapi",

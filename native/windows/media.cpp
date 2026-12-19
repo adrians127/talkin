@@ -170,7 +170,8 @@ struct Surface : Device {
     com_ptr<IDXGISwapChain1> chain;
     unsigned width = 0, height = 0;
     explicit Surface(HWND parent) {
-        child = CreateWindowExW(0,L"STATIC",L"",WS_CHILD|WS_CLIPSIBLINGS,
+        // A disabled, transparent child leaves pointer input to WebView2.
+        child = CreateWindowExW(WS_EX_TRANSPARENT,L"STATIC",L"",WS_CHILD|WS_DISABLED|WS_CLIPSIBLINGS,
             0,0,1,1,parent,nullptr,GetModuleHandleW(nullptr),nullptr);
         if (!child) throw_last_error();
     }
@@ -292,4 +293,62 @@ extern "C" void tk_computer(char *label, size_t cap) {
     wchar_t name[MAX_COMPUTERNAME_LENGTH+1]{};
     DWORD len = ARRAYSIZE(name);
     if (GetComputerNameW(name,&len)) strcpy_s(label,cap,to_string(name).c_str());
+}
+
+#include <wtsapi32.h>
+#include <commctrl.h>
+#include <mmsystem.h>
+static std::atomic_uint suspended{0};
+static void suspension(unsigned bit, bool active) {
+    if (active) suspended.fetch_or(bit | 4);
+    else suspended.fetch_and(~bit);
+}
+// Attached once on the thread that owns the main HWND. No borrowed pointers.
+static LRESULT CALLBACK lifecycle(HWND window, UINT msg, WPARAM w, LPARAM l, UINT_PTR id, DWORD_PTR) {
+    if (msg == WM_WTSSESSION_CHANGE) {
+        if (w == WTS_SESSION_LOCK || w == WTS_SESSION_UNLOCK) suspension(1,w == WTS_SESSION_LOCK);
+        if (w == WTS_CONSOLE_DISCONNECT || w == WTS_CONSOLE_CONNECT) suspension(8,w == WTS_CONSOLE_DISCONNECT);
+    }
+    if (msg == WM_POWERBROADCAST) {
+        if (w == PBT_APMSUSPEND) suspension(2,true);
+        if (w == PBT_APMRESUMEAUTOMATIC || w == PBT_APMRESUMESUSPEND) suspension(2,false);
+    }
+    if (msg == WM_NCDESTROY) {
+        WTSUnRegisterSessionNotification(window);
+        RemoveWindowSubclass(window,lifecycle,id);
+    }
+    return DefSubclassProc(window,msg,w,l);
+}
+static HANDLE networkEvents = nullptr;
+static std::atomic_uint generation{0};
+extern "C" unsigned tk_generation() { return generation.load(); }
+static void CALLBACK networkChange(void *, PMIB_UNICASTIPADDRESS_ROW, MIB_NOTIFICATION_TYPE) {
+    ++generation;
+}
+extern "C" void tk_unwatch() {
+    if (networkEvents) CancelMibChangeNotify2(networkEvents);
+    networkEvents = nullptr;
+}
+extern "C" bool tk_watch(void *ptr) {
+    if (NotifyUnicastIpAddressChange(AF_INET,networkChange,nullptr,FALSE,&networkEvents) != NO_ERROR) return false;
+    HWND window = static_cast<HWND>(ptr);
+    if (!SetWindowSubclass(window,lifecycle,1,0) ||
+        !WTSRegisterSessionNotification(window,NOTIFY_FOR_THIS_SESSION)) return false;
+    LPWSTR info = nullptr;
+    DWORD size = 0;
+    if (WTSQuerySessionInformationW(WTS_CURRENT_SERVER_HANDLE,WTS_CURRENT_SESSION,WTSSessionInfoEx,&info,&size)) {
+        auto data = reinterpret_cast<WTSINFOEXW *>(info);
+        if (size >= sizeof(*data) && data->Level == 1 && data->Data.WTSInfoExLevel1.SessionFlags == WTS_SESSIONSTATE_LOCK)
+            suspension(1,true);
+        WTSFreeMemory(info);
+    }
+    return true;
+}
+extern "C" bool tk_suspended() { return suspended.fetch_and(~4u) != 0; }
+extern "C" void tk_chime(bool joined) {
+    PlaySoundW(joined ? L"SystemAsterisk" : L"SystemExclamation",nullptr,SND_ALIAS|SND_ASYNC|SND_NODEFAULT);
+}
+extern "C" unsigned tk_language() {
+    auto lang = PRIMARYLANGID(GetUserDefaultUILanguage());
+    return lang == LANG_POLISH ? 1 : lang == LANG_JAPANESE ? 2 : 0;
 }

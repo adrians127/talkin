@@ -210,3 +210,39 @@ pub fn network(index: u32) -> Option<(String, Option<String>, bool)> {
     let key = string(&key);
     (kind > 0).then(|| (string(&name), (!key.is_empty()).then_some(key), kind == 2))
 }
+
+extern "C" {
+    fn tk_watch(handle: *mut c_void) -> bool;
+    fn tk_generation() -> u32;
+    fn tk_unwatch();
+    fn tk_suspended() -> bool;
+    fn tk_chime(joined: bool);
+    fn tk_language() -> u32;
+}
+/// # Safety
+/// Install once on the UI thread with the live main window handle.
+pub unsafe fn watch(handle: *mut c_void) -> bool {
+    unsafe { tk_watch(handle) }
+}
+pub fn suspended() -> bool {
+    // SAFETY: reads and acknowledges a process-wide atomic event flag.
+    unsafe { tk_suspended() }
+}
+pub fn chime(joined: bool) {
+    // SAFETY: OS playback uses static names and retains no caller memory.
+    unsafe { tk_chime(joined) }
+}
+pub fn language() -> u32 {
+    // SAFETY: OS lookup returns a numeric code and retains no caller memory.
+    unsafe { tk_language() }
+}
+
+pub fn generation() -> u32 {
+    // SAFETY: reads only the process-wide atomic counter.
+    unsafe { tk_generation() }
+}
+/// # Safety
+/// Call once on the main thread at exit after installing watch.
+pub unsafe fn unwatch() {
+    unsafe { tk_unwatch() }
+}
