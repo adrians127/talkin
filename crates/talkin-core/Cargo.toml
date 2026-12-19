@@ -1,0 +1,15 @@
+[package]
+name = "talkin-core"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+anyhow.workspace = true
+ts-rs = "11"
+talkin-network = {path="../talkin-network"}
+talkin-platform = {path="../talkin-platform"}
+talkin-rtc = {path="../talkin-rtc"}
+libwebrtc.workspace = true

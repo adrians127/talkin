@@ -106,10 +106,13 @@ export default function Stage({
     status = "idle",
     stats = [],
     muted,
+    preparing,
     sharing,
     receiving,
   } = session ?? {};
-  const [title, subtitle] = copy[status];
+  const [title, subtitle] = preparing
+    ? ["Starting screen capture…", "Allow screen recording if prompted."]
+    : copy[status];
   return (
     <main>
       <div className="stage">

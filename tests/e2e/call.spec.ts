@@ -8,6 +8,7 @@ test.beforeEach(async ({ page }) => {
       remote: null,
       error: null,
       muted: false,
+      preparing: false,
       sharing: false,
       receiving: false,
       stats: [],
@@ -86,6 +87,9 @@ test("join, mute, choose a display, receive video, leave", async ({ page }) => {
   );
   const width = () => page.evaluate(() => Number(document.body.dataset.width));
   await expect.poll(width).toBeGreaterThan(0);
+  await expect(
+    page.getByRole("button", { name: "Share screen" }),
+  ).toBeDisabled();
   const initial = await width();
   await page.setViewportSize({ width: 1152, height: 780 });
   await expect.poll(width).toBeGreaterThan(initial);

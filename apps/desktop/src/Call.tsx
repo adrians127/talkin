@@ -12,7 +12,8 @@ type Props = {
 
 export default function Call({ session, pending, local, run }: Props) {
   const [monitors, setMonitors] = useState<Monitor[]>([]);
-  const { status, remote, muted, sharing } = session;
+  const { status, remote, muted, preparing } = session;
+  const sharing = session.sharing || preparing;
   const connected = status === "connected";
   const waiting = status === "listening";
 
@@ -67,7 +68,7 @@ export default function Call({ session, pending, local, run }: Props) {
                 </>
               )}
             </button>
-            {monitors.length && !sharing ? (
+            {monitors.length > 0 && !sharing && !session.receiving ? (
               <div className="picker">
                 <span className="label">Select a display</span>
                 {monitors.map((m) => (
@@ -84,13 +85,13 @@ export default function Call({ session, pending, local, run }: Props) {
             ) : (
               <button
                 className="primary"
-                disabled={pending}
+                disabled={pending || session.receiving}
                 onClick={() => run(chooseMonitor)}
               >
                 {sharing ? (
                   <>
                     <MonitorStop size={18} />
-                    Stop sharing
+                    {preparing ? "Cancel sharing" : "Stop sharing"}
                   </>
                 ) : (
                   <>

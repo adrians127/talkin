@@ -1,0 +1,15 @@
+[package]
+name = "talkin"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+talkin-core = {path = "../../../crates/talkin-core"}
+talkin-platform = {path = "../../../crates/talkin-platform"}
+tokio.workspace = true
+serde.workspace = true
