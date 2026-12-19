@@ -12,6 +12,7 @@ test.beforeEach(async ({ page }) => {
       sharing: false,
       receiving: false,
       stats: [],
+      samples: 0,
     };
     Object.assign(window, {
       __TAURI_INTERNALS__: {
@@ -25,8 +26,11 @@ test.beforeEach(async ({ page }) => {
               if (!args.consent) throw new Error("Missing consent");
               state.remote = args.remote as string | null;
               state.status = state.remote ? "connected" : "listening";
+              state.samples = state.remote ? 1 : 0;
               if (state.remote) state.stats = ["RTT 3 ms"];
               return;
+            case "save_report":
+              return "talkin-macos-123.json";
             case "mute":
               state.muted = Boolean(args.muted);
               return;
@@ -76,6 +80,10 @@ test("join, mute, choose a display, receive video, leave", async ({ page }) => {
   await page.getByRole("checkbox").check();
   await page.getByRole("button", { name: "Join call" }).click();
   await expect(page.getByText("RTT 3 ms")).toBeVisible();
+  await page.getByRole("button", { name: "Save report" }).click();
+  await expect(
+    page.getByText("Saved to Downloads · talkin-macos-123.json"),
+  ).toBeVisible();
   await page.getByRole("button", { name: "Mute" }).click();
   await page.getByRole("button", { name: "Unmute" }).click();
   await page.getByRole("button", { name: "Share screen" }).click();
@@ -96,4 +104,16 @@ test("join, mute, choose a display, receive video, leave", async ({ page }) => {
   await page.getByText("Leave call").click();
   await expect.poll(width).toBe(0);
   await expect(page.getByRole("checkbox")).not.toBeChecked();
+  await expect(
+    page.getByText("Saved to Downloads · talkin-macos-123.json"),
+  ).toHaveCount(0);
+  await expect(
+    page.getByRole("button", { name: "Save last report" }),
+  ).toBeVisible();
+  await page.getByRole("checkbox").check();
+  await page.getByRole("button", { name: "Start hosting" }).click();
+  await expect(page.getByText("Waiting for a peer")).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Save last report" }),
+  ).toHaveCount(0);
 });

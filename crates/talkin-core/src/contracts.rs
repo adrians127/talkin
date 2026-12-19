@@ -22,6 +22,7 @@ pub struct Snapshot {
     pub sharing: bool,
     pub receiving: bool,
     pub stats: Vec<String>,
+    pub samples: u32,
 }
 
 #[derive(Serialize, TS)]

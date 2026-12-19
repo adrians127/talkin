@@ -1,6 +1,7 @@
 //! Single owner for the prototype call. Each attempt has its own watch channel,
 //! so late callbacks from a previous call cannot overwrite a new snapshot.
 mod contracts;
+mod trial;
 use anyhow::{bail, ensure, Context, Result};
 pub use contracts::*;
 pub use libwebrtc::video_frame::BoxVideoFrame;
@@ -13,6 +14,7 @@ use tokio::{
     task::JoinHandle,
     time::{interval, timeout, Duration, Instant},
 };
+pub use trial::Trial;
 
 pub enum Control {
     Leave,
@@ -35,6 +37,7 @@ impl Drop for Call {
 pub struct Session {
     networks: Vec<talkin_network::Interface>,
     call: Option<Call>,
+    trial: Trial,
 }
 
 impl Session {
@@ -52,10 +55,17 @@ impl Session {
     }
 
     pub fn snapshot(&self) -> Snapshot {
-        self.call
+        let mut snapshot = self
+            .call
             .as_ref()
             .map(|c| c.state.borrow().clone())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        snapshot.samples = self.trial.len();
+        snapshot
+    }
+
+    pub fn trial(&self) -> Trial {
+        self.trial.clone()
     }
 
     pub fn connect(
@@ -93,8 +103,10 @@ impl Session {
         };
         let (updates, state) = watch::channel(initial);
         let (commands, rx) = mpsc::channel(8);
+        self.trial = Trial::default();
+        let trial = self.trial();
         let task = tokio::spawn(async move {
-            let result = run(approved, remote, ptime, render, rx, &updates).await;
+            let result = run(approved, remote, ptime, render, rx, &updates, trial).await;
             updates.send_replace(match result {
                 Ok(()) => Snapshot::default(),
                 Err(error) => Snapshot {
@@ -147,6 +159,7 @@ async fn run(
     render: impl Fn(BoxVideoFrame) + Send + Sync + 'static,
     mut commands: mpsc::Receiver<Control>,
     updates: &watch::Sender<Snapshot>,
+    trial: Trial,
 ) -> Result<()> {
     ensure!(
         tokio::task::spawn_blocking(microphone).await?,
@@ -169,6 +182,7 @@ async fn run(
     }
     let mut tick = interval(Duration::from_millis(250));
     let mut stats = interval(Duration::from_secs(1));
+    stats.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut capture: Option<Capture> = None;
     let mut starting = None;
     let mut negotiated = false;
@@ -198,7 +212,8 @@ async fn run(
             },
             _ = stats.tick(), if peer.state()=="connected" => {
                 if let Ok(Ok(report)) = timeout(Duration::from_millis(500),peer.stats()).await {
-                    updates.send_modify(|s| s.stats = summary(&report,ptime));
+                    updates.send_modify(|s| s.stats = summary(&report,ptime,s.sharing,s.receiving));
+                    trial.record(began.elapsed(), ptime, &updates.borrow(), report);
                 }
             }
             inbound = link.rx.recv() => match inbound.context("Signaling ended. Check the LAN and reconnect.")? {
@@ -272,7 +287,7 @@ async fn run(
     }
 }
 
-fn summary(stats: &serde_json::Value, ptime: u16) -> Vec<String> {
+fn summary(stats: &serde_json::Value, ptime: u16, sharing: bool, receiving: bool) -> Vec<String> {
     let metric = |v: &serde_json::Value| {
         v.as_f64()
             .map(|n| format!("{n:.1}"))
@@ -288,7 +303,13 @@ fn summary(stats: &serde_json::Value, ptime: u16) -> Vec<String> {
             .map(|v| v.to_string())
             .unwrap_or_else(|| "–".into())
     )];
-    for (key, label) in [("videoOut", "Sent"), ("videoIn", "Received")] {
+    for (key, label, active) in [
+        ("videoOut", "Sent", sharing),
+        ("videoIn", "Received", receiving),
+    ] {
+        if !active {
+            continue;
+        }
         let v = &stats[key];
         if v["width"].as_u64().unwrap_or_default() == 0 {
             continue;
@@ -334,6 +355,8 @@ mod tests {
         let report = summary(
             &serde_json::json!({"videoOut":{"width":1280,"height":720,"fps":60,"bitrateBps":5100000}}),
             10,
+            true,
+            false,
         );
         assert!(report[0].contains("RTT –"));
         assert!(report[1].contains("5.10 Mb/s"));

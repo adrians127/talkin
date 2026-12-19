@@ -80,3 +80,30 @@ test("no LAN keeps consent disabled and offers a refresh", async () => {
     screen.getByRole("button", { name: "Refresh networks" }),
   ).toBeDefined();
 });
+
+test("failed export can be retried after leaving a call", async () => {
+  const user = userEvent.setup();
+  let attempts = 0;
+  mockIPC((cmd) => {
+    if (cmd === "interfaces")
+      return [{ ip: "192.168.1.1", name: "LAN", prefix: 24 }];
+    if (cmd === "snapshot") return { status: "idle", samples: 10, stats: [] };
+    if (cmd === "save_report") {
+      if (++attempts === 1) throw new Error("Permission denied");
+      return "talkin-windows-123.json";
+    }
+  });
+  render(<App />);
+  const button = await screen.findByRole("button", {
+    name: "Save last report",
+  });
+  await user.click(button);
+  expect((await screen.findByRole("alert")).textContent).toContain(
+    "Permission denied",
+  );
+  await user.click(button);
+  expect(
+    await screen.findByText("Saved to Downloads · talkin-windows-123.json"),
+  ).toBeDefined();
+  expect(screen.queryByRole("alert")).toBeNull();
+});

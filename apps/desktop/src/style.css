@@ -371,6 +371,23 @@ h2 {
   margin-top: 12px;
   overflow-wrap: anywhere;
 }
+.export {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 10px;
+}
+.export button {
+  flex: none;
+  width: auto;
+  font-size: 13px;
+  height: 32px;
+  color: var(--mint);
+}
+.export small {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
 @media (max-height: 715px) {
   :root {
     --space: 20px;

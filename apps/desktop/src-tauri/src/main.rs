@@ -5,7 +5,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 use talkin_core::{BoxVideoFrame, Control, Interface, Monitor, Session, Snapshot};
-use tauri::{State, WebviewWindow};
+use tauri::{Manager as _, State, WebviewWindow};
 use tokio::sync::Mutex as AsyncMutex;
 
 type Reply<T = ()> = Result<T, String>;
@@ -34,6 +34,49 @@ fn monitors() -> Vec<Monitor> {
 #[tauri::command]
 async fn snapshot(manager: Manager<'_>) -> Reply<Snapshot> {
     Ok(manager.lock().await.snapshot())
+}
+
+#[tauri::command]
+async fn save_report(manager: Manager<'_>, app: tauri::AppHandle) -> Reply<String> {
+    let trial = manager.lock().await.trial();
+    let folder = app.path().download_dir().map_err(message)?;
+    tokio::task::spawn_blocking(move || {
+        use std::time::SystemTime;
+        let data = trial.json().map_err(message)?;
+        let timestamp = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .map_err(message)?
+            .as_millis();
+        let name = format!("talkin-{}-{timestamp}.json", std::env::consts::OS);
+        write_new_report(&folder.join(&name), &data).map_err(message)?;
+        Ok(name)
+    })
+    .await
+    .map_err(message)?
+}
+
+fn write_new_report(path: &std::path::Path, data: &[u8]) -> std::io::Result<()> {
+    use std::{fs, io::Write};
+    let mut file = fs::File::create_new(path)?;
+    if let Err(error) = file.write_all(data).and_then(|_| file.sync_data()) {
+        drop(file);
+        let _ = fs::remove_file(path);
+        return Err(error);
+    }
+    Ok(())
+}
+
+#[test]
+fn report_cannot_replace_an_existing_file() -> std::io::Result<()> {
+    let path = std::env::temp_dir().join(format!("talkin-test-{}.json", std::process::id()));
+    write_new_report(&path, b"{}")?;
+    let result = write_new_report(&path, b"[]");
+    assert_eq!(
+        result.unwrap_err().kind(),
+        std::io::ErrorKind::AlreadyExists
+    );
+    assert_eq!(std::fs::read(&path)?, b"{}");
+    std::fs::remove_file(path)
 }
 
 // At most one draw is queued. Retain the newest decoded frame until the
@@ -175,7 +218,15 @@ fn main() {
         .manage(AsyncMutex::new(Session::default()))
         .manage(Video::default())
         .invoke_handler(tauri::generate_handler![
-            interfaces, monitors, snapshot, connect, mute, share, leave, viewport
+            interfaces,
+            monitors,
+            snapshot,
+            save_report,
+            connect,
+            mute,
+            share,
+            leave,
+            viewport
         ])
         .run(tauri::generate_context!())
         .expect("Unable to start talkin");

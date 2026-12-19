@@ -23,6 +23,7 @@ async fn loopback(ptime: u16, width: u32, height: u32, seconds: u64) -> Result<(
         .into_iter()
         .next()
         .context("Connect to a private LAN for the ICE policy test")?;
+    let lan_ip = lan.ip;
     let (mut host, mut guest) = talkin_network::test_pair(lan).await?;
     let (render_tx, mut render_rx) = mpsc::channel(1);
 
@@ -103,6 +104,11 @@ async fn loopback(ptime: u16, width: u32, height: u32, seconds: u64) -> Result<(
     let received = b.stats().await?;
     println!("{ptime} ms: {sent} / {received}");
     for report in [&sent, &received] {
+        // This is the exact metrics object stored by the local trial exporter.
+        let exported = report.to_string();
+        assert!(!exported.contains(&lan_ip.to_string()));
+        assert!(!exported.contains("candidate:"));
+        assert!(!exported.contains("fingerprint"));
         assert_eq!(report["audioIn"]["codec"], "audio/opus");
         let packets = report["audioIn"]["packets"].as_u64().unwrap();
         let samples = report["audioIn"]["samples"].as_u64().unwrap();

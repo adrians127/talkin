@@ -1,9 +1,10 @@
-import { useLayoutEffect, useRef } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import {
   Activity,
   AudioLines,
   CircleAlert,
+  Download,
   MicOff,
   MonitorUp,
 } from "lucide-react";
@@ -95,6 +96,42 @@ function RemoteVideo({ report }: { report: (message: string) => void }) {
   );
 }
 
+function ReportButton({ ended }: { ended: boolean }) {
+  const [saving, setSaving] = useState(false);
+  const [message, setMessage] = useState("");
+  const [error, setError] = useState("");
+
+  async function save() {
+    setSaving(true);
+    setError("");
+    setMessage("");
+    try {
+      const file = await invoke<string>("save_report");
+      setMessage("Saved to Downloads · " + file);
+    } catch (reason) {
+      setError("Could not save report. " + String(reason));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <div className="export">
+      <button
+        type="button"
+        onClick={save}
+        disabled={saving}
+        title="Save up to 900 recent samples to Downloads. No recordings, screen images or IP addresses."
+      >
+        <Download size={15} />
+        {saving ? "Saving…" : ended ? "Save last report" : "Save report"}
+      </button>
+      {message && <small aria-live="polite">{message}</small>}
+      {error && <small role="alert">{error}</small>}
+    </div>
+  );
+}
+
 export default function Stage({
   session,
   report,
@@ -162,6 +199,9 @@ export default function Stage({
               <div key={i}>{text}</div>
             ))}
           </div>
+        )}
+        {(session?.samples ?? 0) > 0 && (
+          <ReportButton key={status} ended={status !== "connected"} />
         )}
       </section>
     </main>
