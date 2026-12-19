@@ -1,0 +1,16 @@
+[package]
+name = "talkin-rtc"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+anyhow = "1"
+libwebrtc = "=0.5.1"
+serde_json = "1"
+tokio = { version = "1", features = ["sync", "rt"] }
+futures-util = "0.3"
+talkin-network = { path = "../talkin-network" }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros","time"] }
