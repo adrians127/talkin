@@ -191,6 +191,17 @@ impl Peer {
         self.microphone.set_enabled(!muted);
     }
 
+    pub fn transmit(&self, active: bool) -> Result<()> {
+        for sender in self.pc.senders() {
+            let mut params = sender.parameters();
+            for encoding in &mut params.encodings {
+                encoding.active = active;
+            }
+            sender.set_parameters(params)?;
+        }
+        Ok(())
+    }
+
     pub fn quality(&self, level: u8) -> Result<()> {
         for sender in self.pc.senders() {
             if !matches!(sender.track(), Some(MediaStreamTrack::Video(_))) {
@@ -225,6 +236,70 @@ impl Peer {
             PeerConnectionState::Failed => "failed",
             PeerConnectionState::Closed => "closed",
         }
+    }
+
+    /// Validate the ICE transport actually selected by WebRTC, independently
+    /// of the signaling filters. Candidate addresses never reach the report.
+    pub async fn verified_stats(
+        &self,
+        local: std::net::Ipv4Addr,
+        remote: std::net::Ipv4Addr,
+    ) -> Result<Value> {
+        use libwebrtc::stats::RtcStats;
+        let stats = self.pc.get_stats().await?;
+        let mut verified = false;
+        for item in &stats {
+            let RtcStats::Transport(transport) = item else {
+                continue;
+            };
+            let selected = &transport.transport.selected_candidate_pair_id;
+            if selected.is_empty() {
+                continue;
+            }
+            let pair = stats
+                .iter()
+                .find_map(|s| match s {
+                    RtcStats::CandidatePair(p) if p.rtc.id == *selected => Some(&p.candidate_pair),
+                    _ => None,
+                })
+                .context("Missing ICE pair")?;
+            let local_candidate = stats
+                .iter()
+                .find_map(|s| match s {
+                    RtcStats::LocalCandidate(c) if c.rtc.id == pair.local_candidate_id => {
+                        Some(&c.local_candidate)
+                    }
+                    _ => None,
+                })
+                .context("Missing local ICE candidate")?;
+            ensure!(
+                local_candidate.protocol.eq_ignore_ascii_case("udp")
+                    && local_candidate.address == local.to_string(),
+                "Unexpected local ICE interface"
+            );
+            let remote_candidate = stats
+                .iter()
+                .find_map(|s| match s {
+                    RtcStats::RemoteCandidate(c) if c.rtc.id == pair.remote_candidate_id => {
+                        Some(&c.remote_candidate)
+                    }
+                    _ => None,
+                })
+                .context("Missing remote ICE candidate")?;
+            // WebRTC redacts the remote address for peer-reflexive candidates.
+            // Both ends independently check their own non-redacted local address.
+            let redacted = remote_candidate.candidate_type
+                == Some(libwebrtc::stats::IceCandidateType::Prflx)
+                && remote_candidate.address.is_empty();
+            ensure!(
+                remote_candidate.protocol.eq_ignore_ascii_case("udp")
+                    && (redacted || remote_candidate.address == remote.to_string()),
+                "Unexpected remote ICE interface"
+            );
+            verified = true;
+        }
+        ensure!(verified, "No selected transport");
+        self.metrics.report(&stats)
     }
 
     pub async fn stats(&self) -> Result<Value> {

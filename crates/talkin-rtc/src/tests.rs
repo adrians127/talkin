@@ -55,6 +55,8 @@ async fn loopback(ptime: u16, width: u32, height: u32, seconds: u64) -> Result<(
     a.mute(false);
     assert!(a.microphone.enabled());
 
+    a.transmit(false)?;
+    b.transmit(false)?;
     a.offer().await?;
     let mut tick = interval(Duration::from_millis(10));
     while a.state() != "connected" || b.state() != "connected" {
@@ -65,6 +67,10 @@ async fn loopback(ptime: u16, width: u32, height: u32, seconds: u64) -> Result<(
         }
     }
 
+    for peer in [&a, &b] {
+        peer.verified_stats(lan_ip, lan_ip).await?;
+        peer.transmit(true)?;
+    }
     a.sharing(true);
     // Eight initialized frames with a moving stripe, reused without mutation.
     let frames: Vec<_> = (0..8)
@@ -102,8 +108,8 @@ async fn loopback(ptime: u16, width: u32, height: u32, seconds: u64) -> Result<(
     }
 
     assert_eq!(render_rx.recv().await, Some((width, height)));
-    let sent = a.stats().await?;
-    let received = b.stats().await?;
+    let sent = a.verified_stats(lan_ip, lan_ip).await?;
+    let received = b.verified_stats(lan_ip, lan_ip).await?;
     println!("{ptime} ms: {sent} / {received}");
     for report in [&sent, &received] {
         // This is the exact metrics object stored by the local trial exporter.
@@ -120,5 +126,102 @@ async fn loopback(ptime: u16, width: u32, height: u32, seconds: u64) -> Result<(
     }
     assert!(received["videoIn"]["decoded"].as_u64().unwrap() > 0);
     a.sharing(false);
+    Ok(())
+}
+
+// Share one track and one video source per synthetic participant. Add the
+// seventh peer after sharing begins and drop the first peer independently.
+#[tokio::test]
+#[ignore = "On-demand full mesh of 21 synthetic native connections"]
+async fn seven_way_mesh() -> Result<()> {
+    timeout(Duration::from_secs(60), mesh()).await?
+}
+
+async fn mesh() -> Result<()> {
+    let lan = talkin_network::interfaces()?
+        .into_iter()
+        .next()
+        .context("LAN required")?;
+    let ip = lan.ip;
+    let mut nodes = Vec::new();
+    let mut links = Vec::new();
+    let mut tone = AudioFrame::new(48000, 1, 480);
+    for (i, sample) in tone.data.to_mut().iter_mut().enumerate() {
+        *sample = if i % 48 < 24 { 3000 } else { -3000 };
+    }
+    let frame = VideoFrame::new(
+        VideoRotation::VideoRotation0,
+        I420Buffer::new_black(320, 180),
+    );
+    for next in 0..7 {
+        let factory = PeerConnectionFactory::with_zero_playout_delay();
+        let source = NativeAudioSource::new(AudioSourceOptions::default(), 48000, 1, 20);
+        let track = factory.create_audio_track("microphone", source.clone());
+        nodes.push((factory, source, track, video_source()));
+        for i in 0..next {
+            let (mut left, mut right) = talkin_network::test_pair(lan.clone()).await?;
+            let build = |idx: usize, tx| {
+                let (factory, _, track, screen) = &nodes[idx];
+                Peer::build(factory, track.clone(), screen.clone(), tx, 10, drop)
+            };
+            let a = build(i, left.tx.clone())?;
+            let b = build(next, right.tx.clone())?;
+            a.transmit(false)?;
+            b.transmit(false)?;
+            a.offer().await?;
+            let mut tick = interval(Duration::from_millis(10));
+            while a.state() != "connected" || b.state() != "connected" {
+                tokio::select! {
+                    Some(m)=left.rx.recv()=>a.signal(m).await?,
+                    Some(m)=right.rx.recv()=>b.signal(m).await?,
+                    _=tick.tick()=>{}
+                }
+            }
+            for peer in [&a, &b] {
+                peer.verified_stats(ip, ip).await?;
+                peer.transmit(true)?;
+            }
+            a.sharing(i == 0);
+            links.push((i, a, b, left, right));
+        }
+        if next < 5 {
+            continue;
+        }
+        let mut tick = interval(Duration::from_millis(10));
+        for n in 0..100 {
+            tick.tick().await;
+            for (_, source, _, _) in &nodes {
+                source.capture_frame(&tone).await?;
+            }
+            if n % 4 == 0 {
+                nodes[0].3.capture_frame(&frame);
+            }
+        }
+        for (i, a, b, _, _) in &links {
+            for peer in [a, b] {
+                let report = peer.verified_stats(ip, ip).await?;
+                ensure!(
+                    report["audioIn"]["packets"].as_u64().unwrap_or_default() > 10,
+                    "Missing audio"
+                );
+            }
+            if *i == 0 {
+                ensure!(
+                    b.stats().await?["videoIn"]["decoded"]
+                        .as_u64()
+                        .unwrap_or_default()
+                        > 0,
+                    "Missing presentation"
+                );
+            }
+        }
+    }
+    assert_eq!(links.len(), 21);
+    links.retain(|(i, ..)| *i != 0);
+    assert_eq!(links.len(), 15);
+    for (_, a, b, _, _) in links {
+        assert_eq!(a.state(), "connected");
+        assert_eq!(b.state(), "connected");
+    }
     Ok(())
 }
