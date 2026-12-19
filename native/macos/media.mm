@@ -265,17 +265,21 @@ extern "C" void tk_computer(char *label, size_t cap) {
 // Observers have process lifetime and capture no window or Rust references.
 // Latch even a short sleep until the session owner has observed it.
 #include <atomic>
-static std::atomic_uint suspended{0};
+static std::atomic_uint suspended{0}, generation{0};
+extern "C" void tk_changed();
 static void suspension(unsigned bit, bool active) {
     if (active) suspended.fetch_or(bit | 4);
     else suspended.fetch_and(~bit);
+    ++generation;
+    tk_changed();
 }
-static std::atomic_uint generation{0};
+
 extern "C" unsigned tk_generation() { return generation.load(); }
 static SCDynamicStoreRef store;
 extern "C" bool tk_watch(void *) {
     store = SCDynamicStoreCreate(NULL,CFSTR("talkin"),[](SCDynamicStoreRef,CFArrayRef,void *) {
         ++generation;
+        tk_changed();
     },NULL);
     NSArray *patterns = @[@"State:/Network/Service/[^/]+/IPv4", @"State:/Network/Interface/[^/]+/Link",
                           @"State:/Network/Interface/[^/]+/AirPort"];

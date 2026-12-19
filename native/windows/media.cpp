@@ -5,6 +5,7 @@
 #include <ws2tcpip.h>
 #include <windows.h>
 #include <roapi.h>
+#include <commctrl.h>
 #include <d3d11.h>
 #include <dxgi1_2.h>
 #include <mfapi.h>
@@ -164,16 +165,25 @@ extern "C" int tk_poll(void *handle, const uint8_t **data, unsigned *w, unsigned
 }
 
 // The child window and swap chain are confined to the Tauri UI thread.
+// Hit-test through to WebView2 instead of swallowing clicks on the D3D child.
+static LRESULT CALLBACK videoInput(HWND child, UINT msg, WPARAM w, LPARAM l, UINT_PTR id, DWORD_PTR) {
+    if (msg == WM_NCHITTEST) return HTTRANSPARENT;
+    if (msg == WM_NCDESTROY) RemoveWindowSubclass(child,videoInput,id);
+    return DefSubclassProc(child,msg,w,l);
+}
 struct Surface : Device {
     HWND child = nullptr;
     RECT rect{};
     com_ptr<IDXGISwapChain1> chain;
     unsigned width = 0, height = 0;
     explicit Surface(HWND parent) {
-        // A disabled, transparent child leaves pointer input to WebView2.
-        child = CreateWindowExW(WS_EX_TRANSPARENT,L"STATIC",L"",WS_CHILD|WS_DISABLED|WS_CLIPSIBLINGS,
+        child = CreateWindowExW(WS_EX_TRANSPARENT,L"STATIC",L"",WS_CHILD|WS_CLIPSIBLINGS,
             0,0,1,1,parent,nullptr,GetModuleHandleW(nullptr),nullptr);
         if (!child) throw_last_error();
+        if (!SetWindowSubclass(child,videoInput,1,0)) {
+            DestroyWindow(child);
+            throw_last_error();
+        }
     }
     ~Surface() { if (IsWindow(child)) DestroyWindow(child); }
     void position() {
@@ -296,12 +306,15 @@ extern "C" void tk_computer(char *label, size_t cap) {
 }
 
 #include <wtsapi32.h>
-#include <commctrl.h>
+
 #include <mmsystem.h>
-static std::atomic_uint suspended{0};
+static std::atomic_uint suspended{0}, generation{0};
+extern "C" void tk_changed();
 static void suspension(unsigned bit, bool active) {
     if (active) suspended.fetch_or(bit | 4);
     else suspended.fetch_and(~bit);
+    ++generation;
+    tk_changed();
 }
 // Attached once on the thread that owns the main HWND. No borrowed pointers.
 static LRESULT CALLBACK lifecycle(HWND window, UINT msg, WPARAM w, LPARAM l, UINT_PTR id, DWORD_PTR) {
@@ -320,10 +333,11 @@ static LRESULT CALLBACK lifecycle(HWND window, UINT msg, WPARAM w, LPARAM l, UIN
     return DefSubclassProc(window,msg,w,l);
 }
 static HANDLE networkEvents = nullptr;
-static std::atomic_uint generation{0};
+
 extern "C" unsigned tk_generation() { return generation.load(); }
 static void CALLBACK networkChange(void *, PMIB_UNICASTIPADDRESS_ROW, MIB_NOTIFICATION_TYPE) {
     ++generation;
+    tk_changed();
 }
 extern "C" void tk_unwatch() {
     if (networkEvents) CancelMibChangeNotify2(networkEvents);

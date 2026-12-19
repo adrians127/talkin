@@ -27,6 +27,49 @@ struct Connection {
     peer: Arc<Peer>,
     ip: std::net::Ipv4Addr,
 }
+impl Connection {
+    fn open(
+        media: &Media,
+        link: &Link,
+        other: Uuid,
+        draw: Render,
+        state: &Snapshot,
+        quality: u8,
+    ) -> Result<(Self, watch::Sender<Remote>)> {
+        let visible = Arc::new(AtomicBool::new(false));
+        let gate = visible.clone();
+        let peer = Arc::new(media.peer(link.tx.clone(), move |frame| {
+            if gate.load(Ordering::Acquire) {
+                draw(frame)
+            }
+        })?);
+        peer.transmit(false)?;
+        let (send, remote) = watch::channel(Remote {
+            person: Participant {
+                id: other.to_string(),
+                name: "…".into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        link.tx.try_send(profile(state))?;
+        if state.sharing {
+            peer.sharing(true);
+            peer.quality(quality)?;
+            link.tx.try_send(Signal::Sharing(true))?;
+        }
+        Ok((
+            Self {
+                remote,
+                visible,
+                peer,
+                tx: link.tx.clone(),
+                ip: link.remote,
+            },
+            send,
+        ))
+    }
+}
 impl Drop for Connection {
     fn drop(&mut self) {
         self.visible.store(false, Ordering::Release);
@@ -36,6 +79,7 @@ impl Drop for Connection {
 
 // A slow SDP operation or stats request can only stall its own peer.
 async fn drive(
+    local: std::net::Ipv4Addr,
     mut link: Link,
     peer: Arc<Peer>,
     offer: bool,
@@ -53,35 +97,40 @@ async fn drive(
     let mut own = None;
     loop {
         tokio::select! {
-        frame=link.rx.recv()=>match frame.context("closed")?{
-        Signal::Bye=>return Ok(()),
-        Signal::Profile{name,muted}=>remote.send_modify(|r|{r.person.name=name;r.person.muted=muted;}),
-        Signal::Sharing(active)=>remote.send_modify(|r|r.person.sharing=active),
-        message=>{
-        match &message{
-        Signal::Offer(_) if !offer && !negotiated=>negotiated=true,
-        Signal::Answer(_) if offer && !negotiated=>negotiated=true,
-        Signal::Ice{..} if negotiated=>{},
-        _=>bail!("sequence"),
-        }
-        timeout(limit,peer.signal(message)).await??;
-        }
-        },
-        _=tick.tick()=>{
-        match peer.state(){
-        "connecting" if began.elapsed()<limit=>continue,
-        "connected"=>{},
-        _=>bail!("disconnected"),
-        }
-        remote.send_modify(|r|r.person.connected=true);
-        if let Ok(Ok(report))=timeout(Duration::from_millis(500),peer.stats()).await{
-        remote.send_modify(|r|{
-        r.person.speaking=!r.person.muted && speaking(&mut voice,&report["audioIn"]["level"]);
-        r.local_voice=speaking(&mut own,&report["inputLevel"]);
-        r.report=report;
-        });
-        }
-        }
+            frame = link.rx.recv() => match frame.context("closed")? {
+                Signal::Bye => return Ok(()),
+                Signal::Profile {name,muted} => remote.send_modify(|r| {
+                    r.person.name = name;
+                    r.person.muted = muted;
+                }),
+                Signal::Sharing(active) => remote.send_modify(|r| r.person.sharing = active),
+                message => {
+                    match &message {
+                        Signal::Offer(_) if !offer && !negotiated => negotiated = true,
+                        Signal::Answer(_) if offer && !negotiated => negotiated = true,
+                        Signal::Ice{..} if negotiated => {},
+                        _ => bail!("sequence"),
+                    }
+                    timeout(limit,peer.signal(message)).await??;
+                }
+            },
+            _ = tick.tick() => {
+                match peer.state() {
+                    "connecting" if began.elapsed() < limit => continue,
+                    "connected" => {},
+                    _ => bail!("disconnected"),
+                }
+                let report = timeout(Duration::from_secs(2),peer.verified_stats(local,link.remote)).await??;
+                if !remote.borrow().person.connected {
+                    peer.transmit(true)?;
+                }
+                remote.send_modify(|r| {
+                    r.person.connected = true;
+                    r.person.speaking = !r.person.muted && speaking(&mut voice,&report["audioIn"]["level"]);
+                    r.local_voice = speaking(&mut own,&report["inputLevel"]);
+                    r.report = report;
+                });
+            }
         }
     }
 }
@@ -171,7 +220,7 @@ fn broadcast(peers: &BTreeMap<Uuid, Connection>, message: Signal) {
 }
 
 // A remote already presenting blocks a local request. During simultaneous
-// starts an active stream beats a pending capture, then lowest UUID wins.
+// starts the lower UUID wins even if its capture is still preparing.
 fn winner(local: Uuid, sharing: bool, remote: Option<Uuid>) -> Option<Uuid> {
     remote.into_iter().chain(sharing.then_some(local)).min()
 }
@@ -186,6 +235,7 @@ pub(super) async fn run(
     trial: Trial,
 ) -> Result<()> {
     let id = Uuid::new_v4();
+    let local = lan.ip;
     let mut discovery = Discovery::open(lan, id).await?;
     let mut state = Snapshot {
         muted,
@@ -215,51 +265,70 @@ pub(super) async fn run(
         let old = profile(&state);
         let was_sharing = state.sharing;
         tokio::select! {
-        incoming=discovery.next(&active)=>{
-        let (other,link)=incoming?;
-        if media.is_none(){
-        match Media::open(){Ok(m)=>media=Some(m),Err(_)=>{state.error=Some("audio".into());updates.send_replace(state.clone());continue}}
-        }
-        let visible=Arc::new(AtomicBool::new(false));
-        let gate=visible.clone();
-        let draw=render.clone();
-        let Ok(peer)=media.as_ref().unwrap().peer(link.tx.clone(),move|frame|if gate.load(Ordering::Acquire){draw(frame)}) else {continue};
-        let peer=Arc::new(peer);
-        let (send,remote)=watch::channel(Remote{person:Participant{id:other.to_string(),name:"…".into(),..Default::default()},..Default::default()});
-        if link.tx.try_send(profile(&state)).is_err(){continue}
-        if state.sharing{peer.sharing(true);let _=peer.quality(quality.level);if link.tx.try_send(Signal::Sharing(true)).is_err(){continue}}
-        peers.insert(other,Connection{remote,visible,peer:peer.clone(),tx:link.tx.clone(),ip:link.remote});
-        active.insert(other);
-        workers.spawn(async move{let _=drive(link,peer,id<other,send).await;other});
-        state.error=None;
-        }
-        Some(done)=workers.join_next(),if !workers.is_empty()=>{
-        let other=done?;
-        active.remove(&other);
-        peers.remove(&other);
-        }
-        command=commands.recv()=>match command.context("closed")?{
-        Control::Mute(value)=>state.muted=value,
-        Control::Rename(name)=>state.participants[0].name=name,
-        Control::Retry=>if state.microphone==Microphone::Unavailable {state.microphone=Microphone::Idle},
-        Control::Share(None)=>{capture=None;starting=None;},
-        Control::Share(Some(display))=>{
-        if listeners>0 && state.presenter.is_none() && starting.is_none(){
-        state.error=None;
-        starting=Some(Box::pin(Capture::start(display,media.as_ref().unwrap().source())));
-        }
-        }
-        },
-        Some(allowed)=permission.join_next(),if !permission.is_empty()=>{
-        if listeners>0 && !state.muted{
-        state.microphone=if allowed.unwrap_or(false) && media.as_ref().unwrap().record(true){Microphone::Live}else{Microphone::Unavailable};
-        }
-        },
-        result=async{starting.as_mut().unwrap().await},if starting.is_some()=>{
-        starting=None;
-        match result{Ok(stream)=>capture=Some(stream),Err(_)=>state.error=Some("capture".into())}
-        },
-        _=tick.tick()=>{}
+            incoming = discovery.next(&active) => {
+                let (other,link) = incoming?;
+                if media.is_none() {
+                    match Media::open() {
+                        Ok(m) => media = Some(m),
+                        Err(_) => {
+                            state.error = Some("audio".into());
+                            updates.send_replace(state.clone());
+                            continue;
+                        }
+                    }
+                }
+                let Ok((connection,send)) = Connection::open(
+                    media.as_ref().unwrap(), &link, other, render.clone(), &state, quality.level
+                ) else { continue };
+                let peer = connection.peer.clone();
+                peers.insert(other,connection);
+                active.insert(other);
+                workers.spawn(async move {
+                    let _ = drive(local,link,peer,id<other,send).await;
+                    other
+                });
+                state.error = None;
+            }
+            Some(done) = workers.join_next(), if !workers.is_empty() => {
+                let other = done?;
+                active.remove(&other);
+                peers.remove(&other);
+            }
+            command = commands.recv() => match command.context("closed")? {
+                Control::Mute(value) => state.muted = value,
+                Control::Rename(name) => state.participants[0].name = name,
+                Control::Retry => if state.microphone == Microphone::Unavailable {
+                    state.microphone = Microphone::Idle;
+                },
+                Control::Share(None) => {
+                    capture = None;
+                    starting = None;
+                },
+                Control::Share(Some(display)) => {
+                    if listeners > 0 && state.presenter.is_none() && starting.is_none() {
+                        state.error = None;
+                        let source = media.as_ref().unwrap().source();
+                        starting = Some(Box::pin(Capture::start(display,source)));
+                    }
+                }
+            },
+            Some(allowed) = permission.join_next(), if !permission.is_empty() => {
+                if listeners > 0 && !state.muted {
+                    state.microphone = if allowed.unwrap_or(false) && media.as_ref().unwrap().record(true) {
+                        Microphone::Live
+                    } else {
+                        Microphone::Unavailable
+                    };
+                }
+            },
+            result = async { starting.as_mut().unwrap().await }, if starting.is_some() => {
+                starting = None;
+                match result {
+                    Ok(stream) => capture = Some(stream),
+                    Err(_) => state.error = Some("capture".into()),
+                }
+            },
+            _ = tick.tick() => {}
         }
 
         let remote = peers.iter().find_map(|(id, c)| {
@@ -286,7 +355,8 @@ pub(super) async fn run(
             state.error = Some("capture".into());
         }
         if listeners == 0
-            || winner(id, capture.is_some(), remote).is_some_and(|winner| winner != id)
+            || winner(id, capture.is_some() || starting.is_some(), remote)
+                .is_some_and(|winner| winner != id)
         {
             capture = None;
             starting = None;
@@ -335,7 +405,11 @@ pub(super) async fn run(
             }
             state.participants.push(person);
             if sample && !remote.report.is_null() {
-                state.stats.push(summary(&remote.report));
+                state.stats.push(format!(
+                    "{} · {}",
+                    remote.person.name,
+                    summary(&remote.report)
+                ));
                 trial.record(began.elapsed(), 10, &state, remote.report.clone());
                 congested |= overloaded(&remote.report);
             }

@@ -129,6 +129,7 @@ impl Capture {
     }
     pub async fn start(id: u64, source: NativeVideoSource) -> Result<Self> {
         ensure!(displays().contains(&id), "Display is no longer available");
+        let epoch = generation();
         let (stop, mut cancel) = oneshot::channel();
         let (ready, wait) = oneshot::channel();
         thread::Builder::new()
@@ -143,7 +144,9 @@ impl Capture {
                 if ready.send(()).is_err() {
                     return;
                 }
-                while matches!(cancel.try_recv(), Err(oneshot::error::TryRecvError::Empty)) {
+                while epoch == generation()
+                    && matches!(cancel.try_recv(), Err(oneshot::error::TryRecvError::Empty))
+                {
                     match stream.poll(&source) {
                         Err(_) => break,
                         Ok(frame) => {
@@ -245,4 +248,15 @@ pub fn generation() -> u32 {
 /// Call once on the main thread at exit after installing watch.
 pub unsafe fn unwatch() {
     unsafe { tk_unwatch() }
+}
+
+// A single retained wake-up handles bursts without queuing unbounded callbacks.
+// OS observers own no references to the async runtime or a window.
+static CHANGED: tokio::sync::Notify = tokio::sync::Notify::const_new();
+#[no_mangle]
+extern "C" fn tk_changed() {
+    CHANGED.notify_one();
+}
+pub async fn changed() {
+    CHANGED.notified().await
 }

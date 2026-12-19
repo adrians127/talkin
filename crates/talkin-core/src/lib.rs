@@ -197,6 +197,13 @@ impl Session {
         self.offers.clear();
     }
 
+    pub fn matches(&self, token: &str) -> bool {
+        self.selected.is_some_and(|i| {
+            self.offers[i].token == token
+                && self.candidates[i].generation == talkin_platform::generation()
+        })
+    }
+
     pub async fn forget(&mut self) -> Result<()> {
         let index = self.selected.context("network")?;
         if let Some(key) = &self.candidates[index].key {
@@ -225,6 +232,7 @@ impl Session {
             }
         }
         self.selected = Some(index);
+        self.status = Status::Starting;
         Ok(())
     }
 
@@ -322,6 +330,17 @@ mod tests {
             primary: false,
             generation: 0,
         }
+    }
+    #[test]
+    #[ignore = "Requires a physical LAN with an OS network identity"]
+    fn native_network_identity() {
+        let first = detect().unwrap();
+        assert!(!first.is_empty(), "No physical network");
+        assert!(
+            first.iter().any(|n| n.key.is_some()),
+            "No persistent identity"
+        );
+        assert!(first == detect().unwrap(), "Unstable network identity");
     }
     #[tokio::test]
     async fn consent_tracks_identity_and_never_just_address() {
