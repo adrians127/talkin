@@ -1,0 +1,48 @@
+name: Bug Report
+description: Report a problem with talkin.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **This issue will be public.** Keep recordings, trial reports, IP addresses and personal details private.
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Where did the problem occur?
+      options:
+        - Windows
+        - macOS
+        - Both computers
+        - Other or unknown
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: OS version and talkin build
+      description: Include the commit or release if you know it.
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can we reproduce it?
+      description: Include which computer hosted the call and which joined, if relevant.
+      placeholder: |
+        1. Start hosting on Windows.
+        2. Join from macOS.
+        3. Share the Windows display.
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: What happened?
+      description: Include any error message after removing private details.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect?
+    validations:
+      required: true
