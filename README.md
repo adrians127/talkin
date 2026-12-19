@@ -12,6 +12,8 @@ A local two-computer prototype for measuring WebRTC voice and screen sharing on 
 4. Use **Mute** to silence your microphone. **Share screen** sends the selected display and cursor. A single display is selected automatically. Grant screen recording access if prompted. The receiver opens a native video area automatically.
 5. Use **Stop sharing** before switching presenters. Choose **Leave call** or quit before leaving the machine unattended. Minimizing keeps the call active. This prototype does not implement automatic screen-lock suspension.
 
+To compare test runs, click **Save report** while connected or **Save last report** after leaving. The app writes a JSON file in Downloads. The latest 900 samples stay in memory until the next connection attempt or exit. The report excludes IP addresses, recordings and screen images. See the [measurement procedure](docs/testing/hardware-trial.md).
+
 ## Build from the repository root
 
 Use Rust stable with rustfmt and Clippy, Node 24, pnpm 10.33.4, and the platform tools in the [Windows handoff](docs/development/windows.md) or Xcode Command Line Tools on macOS 14+ Apple Silicon. Keep Cargo's default target path. Chrome is used for browser tests by default.
@@ -44,6 +46,6 @@ This is the foundation and media trial. Cross-machine acceptance is pending. Aut
 
 - [Native pipeline and decisions](docs/adr/native-media.md)
 - [LAN signaling and limitations](docs/adr/manual-lan-signaling.md)
-- [M1 measurements](docs/testing/rtc-loopback.md)
+- [M1 and RTX 5080 measurements](docs/testing/rtc-loopback.md)
 - [Windows build and transfer](docs/development/windows.md)
 - [Two-machine acceptance procedure](docs/testing/hardware-trial.md)

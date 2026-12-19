@@ -96,6 +96,16 @@ The Windows audio stimulus matched the supplied WAV byte for byte. The analyzer
 found 30 pulses with a median and P95 of 60 ms in a synthetic stereo fixture
 with a known 2,880-sample delay. Physical audio latency remains unmeasured.
 
+## Apple Silicon retest after Windows integration
+
+Revision `7b76213` on the M1 passed the workspace checks, integration suite,
+browser tests with mocked IPC, package signature check and the same 60 ms
+synthetic stereo calibration. The five-second H.264 probe encoded 295 and
+decoded 294 frames at 2560×1440 with VideoToolbox. The mean encoding time
+was 15.06 ms, final reported rate 60 fps, and nominal decoded average 58.8 fps.
+Both audio directions received 500 packets and reported zero loss. This test
+used two peers on the Mac and did not connect to the Windows executable.
+
 ## Boundaries
 
 These probes bypass audio devices, desktop capture and native display.

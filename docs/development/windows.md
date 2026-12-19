@@ -2,6 +2,25 @@
 
 The archive contains a local Git bundle and instructions. The bundle includes source, history and lockfiles. Build on Windows to produce the portable ZIP. Dependency caches and binaries for Windows are excluded.
 
+## Update an existing Windows checkout
+
+The bundle includes the four Windows commits up to `7b76213`. Keep your Windows branch intact and create a local trial branch. Close the prior copy of talkin before rebuilding. Run the following in a clean Windows checkout with the extracted `talkin.bundle` in its parent directory. Stop if Git reports uncommitted changes or any command fails.
+
+```powershell
+git status --short
+git bundle verify ..\talkin.bundle
+git fetch ..\talkin.bundle refs/heads/main
+git log --oneline 7b76213..FETCH_HEAD
+git switch -c trial/call-report FETCH_HEAD
+pnpm install --frozen-lockfile
+pnpm check
+pnpm test:integration
+pnpm test:e2e
+pnpm package
+```
+
+Launch `target\release\talkin.exe`. Select **Host** on one computer and **Join** on the other. When the test ends, use **Save last report** before reconnecting. The two-machine test instructions are in `docs/testing/hardware-trial.md`. The update adds local report export and keeps the existing signaling protocol.
+
 ## Prepare the PC
 
 Use a Windows 11 x64 machine with a current NVIDIA driver and a 2560×1440 or larger display for the high resolution trial. Install Git, Visual Studio 2022 Build Tools with Desktop development with C++, MSVC x64 and a Windows 11 SDK with C++/WinRT, WebView2 Runtime, Rust through rustup, Node 24 and pnpm 10.33.4. Use Developer PowerShell for VS with x64 tools. Keep the checkout path short. Leave CARGO_TARGET_DIR and CARGO_BUILD_TARGET unset. Install Chrome for the default Playwright project.

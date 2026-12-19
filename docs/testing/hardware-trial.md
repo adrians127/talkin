@@ -1,6 +1,6 @@
 # Two-machine hardware trial
 
-**Status** · Pending Windows 11 NVIDIA and Apple Silicon hardware measurements. Keep recordings and reports local. Use non-sensitive test material.
+**Status** · Local synthetic tests passed on Windows 11 with an RTX 5080 and on an Apple M1. A direct call between the machines is still pending. Keep recordings and reports local. Use non-sensitive test material.
 
 ## Setup
 
@@ -8,6 +8,14 @@
 2. Connect both machines to a trusted isolated private subnet without client isolation or other active adapters. Disconnect internet after dependency installation. Use headphones and default input/output devices. Grant microphone and local network access. On macOS allow Screen & System Audio Recording for talkin when sharing and relaunch if required.
 3. Start talkin on both computers. Compare the selected addresses and subnet prefixes. Host on one, join by its IP on the other. The host accepts a single compatible client. Confirm bidirectional voice and the displayed addresses. Verify mute, unmute, stop, leave, port release and rejoining. Repeat with the host reversed.
 4. Deny a permission, retry after restoring it and check the visible error. Unplug the LAN during sharing and verify the peer leaves and capture ends. The prototype requires explicit reconnection. Stop sharing and quit before locking a computer.
+
+## Capture a local report
+
+Click **Save report** on each upgraded computer during a call or **Save last report** after leaving. Wait for the confirmation with the filename. Save before starting another call or closing the app. Each click creates a separate `talkin-<platform>-<timestamp>.json` in Downloads. If a peer still uses revision `7b76213`, it can participate with the same signaling protocol but cannot export its local counters. Note that peer’s displayed codec and encoder manually.
+
+The report holds up to 900 successful WebRTC polls at about one per second. A nonzero `evictedSamples` means older samples were discarded. Samples use elapsed milliseconds from the local peer setup after the TCP handshake. Each includes the requested packet duration, mute and share state, inbound and outbound media counters and available transport metrics. Video fields are included only for the active direction. No addresses, raw signaling, recordings or screen content are saved.
+
+Use `metrics.videoOut.implementation` on the sender and `metrics.videoIn.implementation` on the receiver to identify the actual WebRTC paths. The advertised encoder list alone cannot confirm hardware use. Compare deltas of cumulative packet and frame counters over matching intervals. Use `elapsedMs` for the duration. WebRTC fps describes encoding or decoding. Check actual presentation separately. These independent local clocks cannot measure one-way latency.
 
 ## Audio
 
@@ -30,7 +38,7 @@ Repeat in both directions for each packet duration, with and without moving vide
 
 ## Video
 
-With voice active, share a 16:9 desktop at 1920×1080 and then 2560×1440 at 60 Hz. Use a scrolling text window, pointer movements and a repeatable high-motion game scene. For each direction and resolution, warm up for 30 seconds, then sample the live metrics every five seconds for two minutes. Record the codec and implementation strings from each end. Use Task Manager's GPU engine graphs and CPU details on Windows and Activity Monitor plus Instruments on macOS to check utilization. Record video encode/decode engines separately where available. Hardware availability in an OS probe alone is insufficient.
+With voice active, share a 16:9 desktop at 1920×1080 and then 2560×1440 at 60 Hz. Use a scrolling text window, pointer movements and a repeatable high-motion game scene. For each direction and resolution, warm up for 30 seconds, then run for two minutes and save reports at both ends. For older builds sample the live metrics every five seconds. Record the codec and implementation strings from each end. Use Task Manager's GPU engine graphs and CPU details on Windows and Activity Monitor plus Instruments on macOS to check utilization. Record video encode/decode engines separately where available. Hardware availability in an OS probe alone is insufficient.
 
 Check legibility, cursor visibility, aspect ratio after resizing, stops and restarts, unplugging a monitor and simultaneous starts. Check both the reported WebRTC rates and visually presented frames. Record audio glitches and any effect of competing GPU work.
 
