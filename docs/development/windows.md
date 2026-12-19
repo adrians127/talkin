@@ -29,7 +29,15 @@ pnpm package
 
 Stop at a failed command and keep its output. The first debug and release builds fetch the pinned native WebRTC archive from LiveKit. If Cargo cannot download it, check internet access to GitHub Releases. After building, disconnect internet while keeping the private LAN up.
 
-Extract `target\release\bundle\talkin-win-x64.zip` and launch talkin.exe. This prototype expects WebView2 on the destination. Check that the release opens on the second PC without a developer shell. The build is unsigned. Record any missing runtime, driver, signing or native compilation errors. Windows compilation and the NVIDIA path need hardware validation.
+### Windows build notes
+
+- Keep the repository's `.cargo/config.toml` when copying the source. It selects the static MSVC runtime for the Windows x64 target to match LiveKit's prebuilt WebRTC. This also applies to the native tests and benchmark tools. If the linker reports `LNK2038` with `MT_StaticRelease` and `MD_DynamicRelease`, check for overriding `RUSTFLAGS`, `CARGO_ENCODED_RUSTFLAGS` or C++ flags in the shell.
+- The native capture code uses `roapi.h` and the C++/WinRT headers from the Windows SDK. Check that `cl.exe` and `rc.exe` resolve in the x64 developer shell.
+- Run `pnpm package` from the repository root. The packaging script supports the standalone Windows `pnpm.exe` from WinGet and the JavaScript CLI distributed by npm.
+
+### Portable release
+
+Extract `target\release\bundle\talkin-win-x64.zip` and launch talkin.exe. This prototype expects WebView2 on the destination. Check that the release opens on the second PC without a developer shell. The build is unsigned. Record any missing runtime, driver, signing or native compilation errors. See the [Windows loopback results](../testing/rtc-loopback.md) for the observed software encoding path and pending hardware checks.
 
 ## Connect
 

@@ -64,6 +64,38 @@ Both runs reported zero decoded-frame drops and zero audio packet loss.
 The difference merits a longer trial under controlled load. These measurements
 do not establish sustained 60 fps or prove the cause of the variation.
 
+## Windows 11 x64 observations on 2026-12-19
+
+Code revision `e98f13f` on Windows build 26300, AMD Ryzen 5 7500F, NVIDIA
+GeForce RTX 5080 (driver 610.88), Rust 1.100.1, MSVC 14.44 and SDK 10.0.26100.0.
+The debug workspace tests passed with both 10 and 20 ms Opus. The separate
+`pnpm bench:video` probe used libwebrtc 0.5.1 and webrtc-sys 0.4.1.
+
+| Five-second synthetic H.264 probe | Observation |
+| --- | --- |
+| Dimensions and final rates | 2560×1440, 60 fps sent and 60 received |
+| Frames | 297 encoded, 296 decoded, 0 reported drops |
+| Encoder and decoder | OpenH264 and FFmpeg, both power-efficient flags false |
+| Mean encode time | 12.27 ms |
+| Outbound RTP payload rates | 1.48 Mb/s video, 64.38 kb/s audio |
+| Opus with 10 ms requested | 500 packets each way, 0 lost, 0 ms final jitter |
+
+The sender averaged 59.4 encoded frames per second over the nominal duration.
+OpenH264 logged frame-rate and screen-content parameter warnings. These results
+cover a short, easily compressed synthetic input. Repeat with actual desktop
+capture and independent timing before claiming sustained 60 fps.
+
+Media Foundation listed hardware encoders for H.264 and AV1, no VP9 encoder
+and no hardware decoders in this probe. WebRTC returned an empty hardware
+encoder list and used software H.264. The pinned `webrtc-sys` build script
+enables its NVIDIA backend under Linux only. Investigate a Windows encoder
+bridge separately before claiming NVENC acceleration. VP9 and AV1 calls remain
+untested here.
+
+The Windows audio stimulus matched the supplied WAV byte for byte. The analyzer
+found 30 pulses with a median and P95 of 60 ms in a synthetic stereo fixture
+with a known 2,880-sample delay. Physical audio latency remains unmeasured.
+
 ## Boundaries
 
 These probes bypass audio devices, desktop capture and native display.
