@@ -2,8 +2,14 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync } from "node:fs";
 
 const run = (cmd, ...args) => execFileSync(cmd, args, { stdio: "inherit" });
-const pnpm = (...args) =>
-  run(process.execPath, process.env.npm_execpath, ...args);
+const pnpm = (...args) => {
+  const cli = process.env.npm_execpath;
+  // WinGet installs the standalone executable. npm installs a Node script.
+  if (process.platform === "win32" && /\.exe$/i.test(cli)) {
+    return run(cli, ...args);
+  }
+  return run(process.execPath, cli, ...args);
+};
 
 if (process.platform === "darwin" && process.arch === "arm64") {
   pnpm("desktop", "tauri", "build", "--bundles", "app");
