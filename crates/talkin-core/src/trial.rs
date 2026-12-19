@@ -105,7 +105,7 @@ mod tests {
         let trial = Trial::default();
         assert!(trial.json().is_err());
         let state = Snapshot {
-            remote: Some("192.168.10.1".into()),
+            presenter: Some("192.168.10.1".into()),
             error: Some("private error".into()),
             receiving: true,
             ..Default::default()
