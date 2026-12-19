@@ -3,8 +3,8 @@
 <plist version="1.0">
 <dict>
   <key>NSMicrophoneUsageDescription</key>
-  <string>Send your voice to the peer on the LAN you approve.</string>
+  <string>Send your voice to participants on the LAN you approve.</string>
   <key>NSLocalNetworkUsageDescription</key>
-  <string>Connect to one talkin peer on your approved local network.</string>
+  <string>Connect to talkin participants on your approved local network.</string>
 </dict>
 </plist>
