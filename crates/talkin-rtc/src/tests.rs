@@ -19,8 +19,11 @@ async fn probe_1440p60() -> Result<()> {
 async fn loopback(ptime: u16, width: u32, height: u32, seconds: u64) -> Result<()> {
     let a_factory = PeerConnectionFactory::with_zero_playout_delay();
     let b_factory = PeerConnectionFactory::with_zero_playout_delay();
-    let (a_tx, mut a_rx) = mpsc::channel(32);
-    let (b_tx, mut b_rx) = mpsc::channel(32);
+    let lan = talkin_network::interfaces()?
+        .into_iter()
+        .next()
+        .context("Connect to a private LAN for the ICE policy test")?;
+    let (mut host, mut guest) = talkin_network::test_pair(lan).await?;
     let (render_tx, mut render_rx) = mpsc::channel(1);
 
     // Keep the entire test on one machine. Never open real devices.
@@ -29,14 +32,14 @@ async fn loopback(ptime: u16, width: u32, height: u32, seconds: u64) -> Result<(
     let a = Peer::build(
         &a_factory,
         a_factory.create_audio_track("a", a_source.clone()),
-        a_tx,
+        host.tx,
         ptime,
         drop,
     )?;
     let b = Peer::build(
         &b_factory,
         b_factory.create_audio_track("b", b_source.clone()),
-        b_tx,
+        guest.tx,
         ptime,
         move |f| {
             let _ = render_tx.try_send((f.buffer.width(), f.buffer.height()));
@@ -53,8 +56,8 @@ async fn loopback(ptime: u16, width: u32, height: u32, seconds: u64) -> Result<(
     let mut tick = interval(Duration::from_millis(10));
     while a.state() != "connected" || b.state() != "connected" {
         tokio::select! {
-            Some(msg) = a_rx.recv() => b.signal(msg).await?,
-            Some(msg) = b_rx.recv() => a.signal(msg).await?,
+            Some(msg) = guest.rx.recv() => b.signal(msg).await?,
+            Some(msg) = host.rx.recv() => a.signal(msg).await?,
             _ = tick.tick() => {}
         }
     }

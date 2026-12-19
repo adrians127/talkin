@@ -14,3 +14,4 @@ talkin-network = { path = "../talkin-network" }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["macros","time"] }
+talkin-network = { path = "../talkin-network", features = ["test-loopback"] }

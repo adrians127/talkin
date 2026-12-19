@@ -47,8 +47,9 @@ pub struct Link {
 }
 
 /// Call only with an explicitly approved local address. The host offers SDP.
-pub async fn host(local: Ipv4Addr) -> io::Result<Link> {
-    let lan = lan::lookup(local)?;
+pub async fn host(lan: Interface) -> io::Result<Link> {
+    lan.check()?;
+    let local = lan.ip;
     let listener = TcpListener::bind((local, PORT)).await?;
     tokio::select! {
         err = lan.changed() => Err(err),
@@ -66,8 +67,9 @@ pub async fn host(local: Ipv4Addr) -> io::Result<Link> {
 }
 
 /// Call only with an explicitly approved local address. No DNS or fallback routes.
-pub async fn join(local: Ipv4Addr, remote: Ipv4Addr) -> io::Result<Link> {
-    let lan = lan::lookup(local)?;
+pub async fn join(lan: Interface, remote: Ipv4Addr) -> io::Result<Link> {
+    lan.check()?;
+    let local = lan.ip;
     if !lan.includes_peer(remote) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -102,6 +104,22 @@ fn attach(stream: TcpStream, lan: Interface, remote: Ipv4Addr) -> Link {
         }
     });
     Link { remote, tx, rx }
+}
+
+/// Exercise the production framing and candidate filters without a second
+/// machine. The TCP endpoints stay on loopback. WebRTC uses the selected NIC.
+#[cfg(feature = "test-loopback")]
+pub async fn test_pair(lan: Interface) -> io::Result<(Link, Link)> {
+    lan.check()?;
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let mut client = TcpStream::connect(listener.local_addr()?).await?;
+    let (mut server, addr) = listener.accept().await?;
+    if addr != client.local_addr()? {
+        return Err(io::Error::other("Unexpected loopback client"));
+    }
+    tokio::try_join!(wire::handshake(&mut server), wire::handshake(&mut client))?;
+    let ip = lan.ip;
+    Ok((attach(server, lan.clone(), ip), attach(client, lan, ip)))
 }
 
 #[cfg(test)]
