@@ -14,9 +14,8 @@ const pnpm = (...args) => {
 if (process.platform === "darwin" && process.arch === "arm64") {
   pnpm("desktop", "tauri", "build", "--bundles", "app");
   run(
-    "codesign",
-    "--verify",
-    "--strict",
+    process.execPath,
+    "tools/verify-macos.mjs",
     "target/release/bundle/macos/talkin.app",
   );
 } else if (process.platform === "win32" && process.arch === "x64") {

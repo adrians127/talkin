@@ -40,6 +40,12 @@ The native tests use local sockets and need an active private IPv4 LAN. They gen
 
 The macOS build has an ad hoc signature and no notarization. A different Mac may warn or block it. Build locally on that Mac if needed.
 
+### macOS microphone troubleshooting
+
+Quit any earlier copy of talkin before launching the new app. When you choose **Start hosting** or **Join call**, approve microphone access in the system prompt. If you previously denied it, open **System Settings → Privacy & Security → Microphone**, enable talkin and relaunch the app.
+
+Run `node tools/verify-macos.mjs target/release/bundle/macos/talkin.app` to check a local build. The packaging command runs the same check. A hardened build needs the [audio input entitlement](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.security.device.audio-input) in its signature as well as a microphone usage description in the bundled Info.plist.
+
 ## Scope and evidence
 
 This is the foundation and media trial. Cross-machine acceptance is pending. Automatic discovery, mesh calls, remembered networks, device selection, global shortcuts, additional languages and adaptive quality follow the hardware trial. No release tag has been assigned.
