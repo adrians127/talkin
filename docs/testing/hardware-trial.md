@@ -11,7 +11,7 @@
 
 ## Capture a local report
 
-Click **Save report** on each upgraded computer during a call or **Save last report** after leaving. Wait for the confirmation with the filename. Save before starting another call or closing the app. Each click creates a separate `talkin-<platform>-<timestamp>.json` in Downloads. If a peer still uses revision `7b76213`, it can participate with the same signaling protocol but cannot export its local counters. Note that peer’s displayed codec and encoder manually.
+Click **Save report** on each upgraded computer during a call or **Save last report** after leaving. Wait for the confirmation with the filename. Save before starting another call or closing the app. Each click creates a separate `talkin-<platform>-<timestamp>.json` in Downloads. If a peer still uses revision `162b22d` (original Windows bundle `7b76213`), it can participate with the same signaling protocol but cannot export its local counters. Note that peer’s displayed codec and encoder manually.
 
 The report holds up to 900 successful WebRTC polls at about one per second. A nonzero `evictedSamples` means older samples were discarded. Samples use elapsed milliseconds from the local peer setup after the TCP handshake. Each includes the requested packet duration, mute and share state, inbound and outbound media counters and available transport metrics. Video fields are included only for the active direction. No addresses, raw signaling, recordings or screen content are saved.
 

@@ -1,16 +1,29 @@
 # Windows 11 x64 handoff
 
-The archive contains a local Git bundle and instructions. The bundle includes source, history and lockfiles. Build on Windows to produce the portable ZIP. Dependency caches and binaries for Windows are excluded.
+Build on Windows to produce the portable ZIP. You can clone the public repository or use the local handoff archive. Both include source, history and lockfiles.
 
-## Update an existing Windows checkout
+## Clone from GitHub
 
-The bundle includes the four Windows commits up to `7b76213`. Keep your Windows branch intact and create a local trial branch. Close the prior copy of talkin before rebuilding. Run the following in a clean Windows checkout with the extracted `talkin.bundle` in its parent directory. Stop if Git reports uncommitted changes or any command fails.
+After [preparing the PC](#prepare-the-pc), run these commands in Developer PowerShell, then follow the [build steps](#build-and-test).
+
+```powershell
+git clone https://github.com/adrians127/talkin.git
+Set-Location talkin
+```
+
+If you used a pre-GitHub bundle, clone into a new directory and keep the old checkout for any local work. The public history uses different commit IDs.
+
+For later updates in a clean GitHub checkout on `main`, run `git pull --ff-only` and repeat the build steps.
+
+## Update an existing Windows checkout from a bundle
+
+Keep your Windows branch intact and create a local trial branch. Close the prior copy of talkin before rebuilding. Run the following in a clean Windows checkout with the extracted `talkin.bundle` in its parent directory. Stop if Git reports uncommitted changes or any command fails.
 
 ```powershell
 git status --short
 git bundle verify ..\talkin.bundle
 git fetch ..\talkin.bundle refs/heads/main
-git log --oneline 7b76213..FETCH_HEAD
+git log -5 --oneline FETCH_HEAD
 git switch -c trial/call-report FETCH_HEAD
 pnpm install --frozen-lockfile
 pnpm check
@@ -25,12 +38,21 @@ Launch `target\release\talkin.exe`. Select **Host** on one computer and **Join**
 
 Use a Windows 11 x64 machine with a current NVIDIA driver and a 2560×1440 or larger display for the high resolution trial. Install Git, Visual Studio 2022 Build Tools with Desktop development with C++, MSVC x64 and a Windows 11 SDK with C++/WinRT, WebView2 Runtime, Rust through rustup, Node 24 and pnpm 10.33.4. Use Developer PowerShell for VS with x64 tools. Keep the checkout path short. Leave CARGO_TARGET_DIR and CARGO_BUILD_TARGET unset. Install Chrome for the default Playwright project.
 
-Extract the handoff and run from its directory. Use a new destination directory.
+## Clone from a local bundle
+
+Extract the handoff and run from its directory. Use a new destination directory. Remove the local bundle remote only when cloning from a bundle.
 
 ```powershell
 git clone --branch main .\talkin.bundle talkin
 Set-Location talkin
 git remote remove origin
+```
+
+## Build and test
+
+Run these commands from the repository root.
+
+```powershell
 git log -1 --oneline
 rustup override set stable-x86_64-pc-windows-msvc
 rustup component add clippy rustfmt

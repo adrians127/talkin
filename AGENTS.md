@@ -1,6 +1,7 @@
 # Working on talkin
 
-Keep this repository local. Use main for reviewed integration, short feature branches
+This repository is public. Keep recordings, trial reports and credentials local.
+Use main for reviewed integration, short feature branches
 and separate worktrees for parallel changes. Use small Conventional Commits in English.
 Get an independent review by another agent and run the applicable checks before merging.
 Run pnpm check, pnpm test:integration and pnpm test:e2e at the root for integration.

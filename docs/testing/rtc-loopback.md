@@ -66,7 +66,7 @@ do not establish sustained 60 fps or prove the cause of the variation.
 
 ## Windows 11 x64 observations on 2026-12-19
 
-Code revision `e98f13f` on Windows build 26300, AMD Ryzen 5 7500F, NVIDIA
+Code revision `e28efb4` (original `e98f13f`) on Windows build 26300, AMD Ryzen 5 7500F, NVIDIA
 GeForce RTX 5080 (driver 610.88), Rust 1.100.1, MSVC 14.44 and SDK 10.0.26100.0.
 The debug workspace tests passed with both 10 and 20 ms Opus. The separate
 `pnpm bench:video` probe used libwebrtc 0.5.1 and webrtc-sys 0.4.1.
@@ -98,7 +98,7 @@ with a known 2,880-sample delay. Physical audio latency remains unmeasured.
 
 ## Apple Silicon retest after Windows integration
 
-Revision `7b76213` on the M1 passed the workspace checks, integration suite,
+Revision `162b22d` (original `7b76213`) on the M1 passed the workspace checks, integration suite,
 browser tests with mocked IPC, package signature check and the same 60 ms
 synthetic stereo calibration. The five-second H.264 probe encoded 295 and
 decoded 294 frames at 2560×1440 with VideoToolbox. The mean encoding time
