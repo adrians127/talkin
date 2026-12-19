@@ -1,119 +1,157 @@
 import { expect, test } from "@playwright/test";
-import type { Snapshot } from "../../packages/contracts";
+import type { Snapshot, Settings } from "../../packages/contracts";
 
+declare global {
+  interface Window {
+    update: (patch: Partial<Snapshot>) => void;
+  }
+}
+const person = {
+  id: "me",
+  name: "Laptop",
+  connected: true,
+  muted: false,
+  speaking: false,
+  sharing: false,
+};
+const participants = [person, { ...person, id: "peer", speaking: true }];
 test.beforeEach(async ({ page }) => {
-  await page.addInitScript(() => {
+  await page.addInitScript((me) => {
+    const network = { token: "current", name: "Home", remember: true };
     const state: Snapshot = {
-      status: "idle",
-      remote: null,
+      status: "awaitingTrust",
+      networks: [network],
+      network: null,
+      participants: [me],
+      presenter: null,
+      microphone: "idle",
+      settings: {
+        language: "en",
+        nickname: "",
+        sounds: true,
+        autostart: false,
+      },
       error: null,
       muted: false,
       preparing: false,
-      sharing: false,
       receiving: false,
+      sharing: false,
       stats: [],
       samples: 0,
     };
+    window.update = (patch) => Object.assign(state, patch);
     Object.assign(window, {
       __TAURI_INTERNALS__: {
         async invoke(command: string, args: Record<string, unknown>) {
           switch (command) {
-            case "interfaces":
-              return [{ ip: "192.168.1.4", name: "Wi-Fi", prefix: 24 }];
             case "snapshot":
               return structuredClone(state);
-            case "connect":
-              if (!args.consent) throw new Error("Missing consent");
-              state.remote = args.remote as string | null;
-              state.status = state.remote ? "connected" : "listening";
-              state.samples = state.remote ? 1 : 0;
-              if (state.remote) state.stats = ["RTT 3 ms"];
+            case "approve":
+              if (args.token !== "current") throw "network";
+              state.status = "inRoom";
+              state.network = network;
               return;
-            case "save_report":
-              return "talkin-macos-123.json";
+            case "forget":
+              state.status = "awaitingTrust";
+              return;
             case "mute":
               state.muted = Boolean(args.muted);
               return;
-            case "monitors":
-              return [
-                { id: "1", name: "Built-in display" },
-                { id: "2", name: "External display" },
-              ];
+            case "retry":
+              state.microphone = "live";
+              return;
             case "share":
               state.sharing = args.id === "2";
               return;
-            case "leave":
-              state.status = "idle";
-              state.receiving = false;
-              state.stats = [];
+            case "monitors":
+              return [
+                { id: "1", name: "1" },
+                { id: "2", name: "2" },
+              ];
+            case "preferences":
+              state.settings = args.settings as Settings;
               return;
             case "viewport":
               document.body.dataset.width = String(args.width);
               return;
+            case "fullscreen":
+              document.body.dataset.full = String(args.enabled);
+              return;
+            case "leave":
+              document.body.dataset.exit = "yes";
+              return;
             default:
-              throw new Error("Unexpected request " + command);
+              throw new Error(command);
           }
         },
       },
-      receive: () => {
-        state.receiving = true;
-      },
     });
-  });
+  }, person);
   await page.goto("/");
+  await page.getByText("Yes, join").click();
 });
 
-test("host can cancel before a peer arrives", async ({ page }) => {
-  const start = page.getByRole("button", { name: "Start hosting" });
-  await expect(start).toBeDisabled();
-  await page.getByRole("checkbox").check();
-  await start.click();
-  await expect(page.getByText("Waiting for a peer")).toBeVisible();
-  await page.getByText("Stop hosting").click();
-  await expect(start).toBeDisabled();
-});
-
-test("join, mute, choose a display, receive video, leave", async ({ page }) => {
-  await page.setViewportSize({ width: 900, height: 640 });
-  await page.getByRole("button", { name: "Join" }).click();
-  await page.getByLabel("Host IPv4 address").fill("192.168.1.43");
-  await page.getByRole("checkbox").check();
-  await page.getByRole("button", { name: "Join call" }).click();
-  await expect(page.getByText("RTT 3 ms")).toBeVisible();
-  await page.getByRole("button", { name: "Save report" }).click();
-  await expect(
-    page.getByText("Saved to Downloads · talkin-macos-123.json"),
-  ).toBeVisible();
-  await page.getByRole("button", { name: "Mute" }).click();
-  await page.getByRole("button", { name: "Unmute" }).click();
-  await page.getByRole("button", { name: "Share screen" }).click();
-  await page.getByText("External display").click();
+test("solo mute, duplicate names, microphone retry and monitor selection", async ({
+  page,
+}) => {
+  await expect(page.getByText("Share screen")).toBeDisabled();
+  await page.getByText("Mute", { exact: true }).click();
+  await page.evaluate(
+    (p) => window.update({ participants: p, microphone: "unavailable" }),
+    participants,
+  );
+  await expect(page.getByText("Laptop")).toHaveCount(2);
+  await page.getByText("Unmute").click();
+  await page.getByText("Retry microphone").click();
+  await page.getByText("Share screen").click();
+  await page.getByText("Display 2").click();
   await expect(page.getByText("Sharing your screen")).toBeVisible();
   await page.getByText("Stop sharing").click();
-  await page.evaluate(() =>
-    (window as unknown as { receive: () => void }).receive(),
+  await page.getByText("Leave call").click();
+  await expect(page.locator("body")).toHaveAttribute("data-exit", "yes");
+});
+test("native viewport, fullscreen panel, Escape and automatic exit", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 900, height: 640 });
+  await page.evaluate(
+    (p) =>
+      window.update({ participants: p, presenter: "peer", receiving: true }),
+    participants,
   );
+  const video = page.getByLabel("Shared screen");
   const width = () => page.evaluate(() => Number(document.body.dataset.width));
   await expect.poll(width).toBeGreaterThan(0);
-  await expect(
-    page.getByRole("button", { name: "Share screen" }),
-  ).toBeDisabled();
   const initial = await width();
-  await page.setViewportSize({ width: 1152, height: 780 });
+  await page.getByLabel("Full screen", { exact: true }).click();
   await expect.poll(width).toBeGreaterThan(initial);
-  await page.getByText("Leave call").click();
+  const exit = page.getByLabel("Exit full screen");
+  await expect(exit).toBeVisible();
+  await expect(exit).toBeHidden({ timeout: 5000 });
+  await page.mouse.move(150, 160);
+  await expect(exit).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.locator("body")).toHaveAttribute("data-full", "false");
+  await video.dblclick();
+  await exit.click();
+  await video.dblclick();
+  await expect(page.locator("body")).toHaveAttribute("data-full", "true");
+  await page.evaluate(() =>
+    window.update({ receiving: false, presenter: null }),
+  );
   await expect.poll(width).toBe(0);
-  await expect(page.getByRole("checkbox")).not.toBeChecked();
-  await expect(
-    page.getByText("Saved to Downloads · talkin-macos-123.json"),
-  ).toHaveCount(0);
-  await expect(
-    page.getByRole("button", { name: "Save last report" }),
-  ).toBeVisible();
-  await page.getByRole("checkbox").check();
-  await page.getByRole("button", { name: "Start hosting" }).click();
-  await expect(page.getByText("Waiting for a peer")).toBeVisible();
-  await expect(
-    page.getByRole("button", { name: "Save last report" }),
-  ).toHaveCount(0);
+  await expect(page.locator("body")).toHaveAttribute("data-full", "false");
+});
+test("language changes and forget at minimum size", async ({ page }) => {
+  await page.setViewportSize({ width: 900, height: 640 });
+  await page.getByLabel("Settings").click();
+  await page.getByLabel("Language").selectOption("pl");
+  await page.getByText("Save", { exact: true }).click();
+  await page.getByLabel("Ustawienia").click();
+  await page.getByLabel("Język").selectOption("ja");
+  await page.getByText("Zapisz", { exact: true }).click();
+  await page.getByLabel("設定", { exact: true }).click();
+  await page.getByText("ネットワークを削除").click();
+  await expect(page.getByText("信頼して参加")).toBeVisible();
+  await expect(page.locator("body")).toHaveJSProperty("scrollWidth", 900);
 });

@@ -25,7 +25,7 @@ export function useSession() {
     let timer: number;
     async function poll() {
       await refresh();
-      if (!stopped) timer = window.setTimeout(poll, 500);
+      if (!stopped) timer = window.setTimeout(poll, 250);
     }
     void poll();
     return () => {
@@ -48,3 +48,10 @@ export function useSession() {
   }
   return { session, pending, error: pollError || error || session?.error, run };
 }
+
+export type Props = {
+  session: Snapshot;
+  pending: boolean;
+  run: ReturnType<typeof useSession>["run"];
+  t: import("./i18n").Copy;
+};
