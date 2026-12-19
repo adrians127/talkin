@@ -33,6 +33,8 @@ const en = {
   display: "Display",
   choose: "Select a display",
   alone: "You’re alone in the room",
+  waitingShare:
+    "Anyone who joins will see your screen automatically. Your microphone is off.",
   waiting: "Others will appear here automatically. Your microphone is off.",
   voice: "Voice connected",
   sharing: "Sharing your screen",
@@ -99,6 +101,8 @@ const pl: Copy = {
   display: "Monitor",
   choose: "Wybierz monitor",
   alone: "Jesteś sam w pokoju",
+  waitingShare:
+    "Każdy, kto dołączy, automatycznie zobaczy Twój ekran. Mikrofon jest wyłączony.",
   waiting: "Inni pojawią się tu automatycznie. Mikrofon jest wyłączony.",
   voice: "Połączenie głosowe aktywne",
   sharing: "Udostępniasz ekran",
@@ -162,6 +166,8 @@ const ja: Copy = {
   display: "ディスプレイ",
   choose: "ディスプレイを選択",
   alone: "ルームにはあなただけがいます",
+  waitingShare:
+    "参加者が入室すると画面が自動的に共有されます。マイクはオフです。",
   waiting: "他の参加者は自動的に表示されます。マイクはオフです。",
   voice: "通話中",
   sharing: "画面を共有中",

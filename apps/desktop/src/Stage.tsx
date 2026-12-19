@@ -166,7 +166,13 @@ export default function Stage(props: Props) {
                   ? t.voice
                   : t.alone}
           </h2>
-          {!connected && <p>{t.waiting}</p>}
+          {!connected && (
+            <p>
+              {session.sharing || session.preparing
+                ? t.waitingShare
+                : t.waiting}
+            </p>
+          )}
         </div>
       </div>
     </main>

@@ -8,7 +8,7 @@ Open talkin on computers on the same trusted private IPv4 LAN to join one shared
 
 1. Run the same protocol 2 build on every computer. The old Host/Join prototype is incompatible. Approve the network, selecting the physical adapter if necessary. Declining quits. A reliably identified LAN is remembered locally. Otherwise expect another prompt next time.
 2. Allow local network access. The room starts with the microphone idle. You can mute before anyone arrives. When someone joins, allow microphone access to speak. Without access you can listen and watch, then retry.
-3. Choose **Share screen** to present. If necessary choose a monitor and grant screen recording access. One person presents at a time. Double-click the image or use the fullscreen button to expand it. Move the pointer to reveal controls and press Escape to return.
+3. Choose **Share screen** to present, even before anyone joins. New arrivals see your screen automatically. Sharing stops when the last viewer leaves. If necessary choose a monitor and grant screen recording access. One person presents at a time. Double-click the image or use the fullscreen button to expand it. Move the pointer to reveal controls and press Escape to return.
 4. Closing the window keeps the call active. Use the menu bar or tray to restore the window, control the microphone, stop sharing or quit. **Leave call** quits the app. A lock, sleep or lost network ends the session. Rejoining does not restart sharing.
 5. In **Settings**, change your nickname, language, sounds or login startup. **Forget network** leaves the room and removes consent. **Diagnostics** shows live statistics and saves a local JSON report in Downloads. The last 900 samples exclude recordings, images, names and addresses.
 

@@ -87,10 +87,7 @@ export default function Call(props: Props) {
         )}
         {session.microphone === "requesting" && <small>{t.requesting}</small>}
         <Mute {...props} />
-        {screens.length > 0 &&
-        !sharing &&
-        !session.receiving &&
-        hasPeer(session) ? (
+        {screens.length > 0 && !sharing && !session.receiving ? (
           <div className="picker">
             <span>{t.choose}</span>
             {screens.map((d) => (
@@ -107,7 +104,7 @@ export default function Call(props: Props) {
         ) : (
           <button
             className="primary"
-            disabled={pending || session.receiving || !hasPeer(session)}
+            disabled={pending || session.receiving}
             onClick={() => run(choose)}
           >
             {sharing ? (

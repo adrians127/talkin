@@ -91,10 +91,25 @@ test.beforeEach(async ({ page }) => {
   await page.getByText("Yes, join").click();
 });
 
+test("start and stop sharing alone, then share with a late arrival", async ({
+  page,
+}) => {
+  await page.getByText("Share screen").click();
+  await page.getByText("Display 2").click();
+  await expect(page.getByText(/Anyone who joins/)).toBeVisible();
+  await page.getByText("Stop sharing").click();
+  await expect(page.getByText("You’re alone in the room")).toBeVisible();
+  await page.getByText("Share screen").click();
+  await page.getByText("Display 2").click();
+  await expect(page.getByText("Sharing your screen")).toBeVisible();
+  await page.evaluate((p) => window.update({ participants: p }), participants);
+  await expect(page.getByText(/Anyone who joins/)).toBeHidden();
+  await expect(page.getByText("Sharing your screen")).toBeVisible();
+});
+
 test("solo mute, duplicate names, microphone retry and monitor selection", async ({
   page,
 }) => {
-  await expect(page.getByText("Share screen")).toBeDisabled();
   await page.getByText("Mute", { exact: true }).click();
   await page.evaluate(
     (p) => window.update({ participants: p, microphone: "unavailable" }),

@@ -225,6 +225,13 @@ fn winner(local: Uuid, sharing: bool, remote: Option<Uuid>) -> Option<Uuid> {
     remote.into_iter().chain(sharing.then_some(local)).min()
 }
 
+fn ensure_media(media: &mut Option<Media>) -> Result<&Media> {
+    if media.is_none() {
+        *media = Some(Media::open()?);
+    }
+    Ok(media.as_ref().unwrap())
+}
+
 pub(super) async fn run(
     lan: Interface,
     name: String,
@@ -267,18 +274,13 @@ pub(super) async fn run(
         tokio::select! {
             incoming = discovery.next(&active) => {
                 let (other,link) = incoming?;
-                if media.is_none() {
-                    match Media::open() {
-                        Ok(m) => media = Some(m),
-                        Err(_) => {
-                            state.error = Some("audio".into());
-                            updates.send_replace(state.clone());
-                            continue;
-                        }
-                    }
-                }
+                let Ok(engine) = ensure_media(&mut media) else {
+                    state.error = Some("audio".into());
+                    updates.send_replace(state.clone());
+                    continue;
+                };
                 let Ok((connection,send)) = Connection::open(
-                    media.as_ref().unwrap(), &link, other, render.clone(), &state, quality.level
+                    engine, &link, other, render.clone(), &state, quality.level
                 ) else { continue };
                 let peer = connection.peer.clone();
                 peers.insert(other,connection);
@@ -305,9 +307,14 @@ pub(super) async fn run(
                     starting = None;
                 },
                 Control::Share(Some(display)) => {
-                    if listeners > 0 && state.presenter.is_none() && starting.is_none() {
+                    if state.presenter.is_none() && starting.is_none() {
+                        let Ok(engine) = ensure_media(&mut media) else {
+                            state.error = Some("audio".into());
+                            updates.send_replace(state.clone());
+                            continue;
+                        };
                         state.error = None;
-                        let source = media.as_ref().unwrap().source();
+                        let source = engine.source();
                         starting = Some(Box::pin(Capture::start(display,source)));
                     }
                 }
@@ -335,6 +342,7 @@ pub(super) async fn run(
             let r = c.remote.borrow();
             (r.person.connected && r.person.sharing).then_some(*id)
         });
+        let previous_listeners = listeners;
         listeners = peers
             .values()
             .filter(|c| c.remote.borrow().person.connected)
@@ -354,14 +362,14 @@ pub(super) async fn run(
             capture = None;
             state.error = Some("capture".into());
         }
-        if listeners == 0
+        if (previous_listeners > 0 && listeners == 0)
             || winner(id, capture.is_some() || starting.is_some(), remote)
                 .is_some_and(|winner| winner != id)
         {
             capture = None;
             starting = None;
         }
-        if peers.is_empty() {
+        if peers.is_empty() && capture.is_none() && starting.is_none() {
             media = None;
         }
         state.sharing = capture.is_some();
