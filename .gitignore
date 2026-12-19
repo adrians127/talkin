@@ -1,0 +1,10 @@
+node_modules/
+target/
+dist/
+*.bundle
+*.tsbuildinfo
+.DS_Store
+test-results/
+playwright-report/
+apps/desktop/src-tauri/gen/
+.env*
