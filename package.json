@@ -1,0 +1,33 @@
+{
+  "name": "talkin",
+  "version": "0.1.0",
+  "private": true,
+  "packageManager": "pnpm@10.33.4",
+  "type": "module",
+  "scripts": {
+    "desktop": "pnpm --filter @talkin/desktop",
+    "dev": "pnpm desktop tauri dev",
+    "build": "pnpm desktop tauri build --no-bundle",
+    "check": "pnpm format:check && pnpm lint && pnpm desktop typecheck && tsc --noEmit && pnpm test",
+    "lint": "eslint apps/desktop/src tests/e2e && cargo clippy --workspace --all-targets -- -D warnings",
+    "format": "prettier --write . && cargo fmt --all",
+    "format:check": "prettier --check . && cargo fmt --all -- --check",
+    "test": "pnpm desktop test && cargo test --workspace --lib",
+    "test:integration": "cargo test --workspace --tests",
+    "test:e2e": "playwright test",
+    "bench:audio": "cargo run -p media-bench -- audio",
+    "bench:video": "cargo run -p media-bench -- video",
+    "package": "node tools/package.mjs"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@playwright/test": "^1.56.0",
+    "@types/node": "^24.19.5",
+    "eslint": "^10.17.0",
+    "eslint-plugin-react-hooks": "^7.0.0",
+    "globals": "^16.4.0",
+    "prettier": "^3.6.2",
+    "typescript": "^5.9.3",
+    "typescript-eslint": "^8.46.0"
+  }
+}
