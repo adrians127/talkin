@@ -7,6 +7,17 @@ Get an independent review by another agent and run the applicable checks before 
 Run pnpm check, pnpm test:integration and pnpm test:e2e at the root for integration.
 Document decisions in docs/adr. Keep code, comments and documentation in English.
 
+## Finishing work
+
+Before finishing a change, run `pnpm package` from the repository root on each
+available supported platform. Verify the local release packages and keep them
+out of Git. Push the feature branch and open or update a pull request targeting
+`main`. Leave merging to the review process. Include the local release paths,
+the PR link and check results in the final response. Explicitly report any
+unbuilt platforms or blockers.
+
+## Architecture and verification
+
 The session manager owns session state. Keep domain logic independent of Tauri.
 Use generated Rust IPC types. Never pass media samples through the webview.
 Bound queues, document safety conditions on native code and release resources on exit.
