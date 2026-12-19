@@ -1,4 +1,4 @@
-//! Single-call media engine. One session task drives offer and signal in order.
+//! Shared device engine with independent peer connections. One session task drives offer and signal in order.
 //! Only pass signals from the approved, IP-filtered talkin-network link here.
 
 mod metrics;
@@ -18,6 +18,7 @@ struct Devices(PeerConnectionFactory);
 
 impl Drop for Devices {
     fn drop(&mut self) {
+        self.0.set_adm_recording_enabled(false);
         self.0.release_platform_adm();
     }
 }
@@ -31,38 +32,94 @@ pub struct Peer {
     tx: mpsc::Sender<Signal>,
     ptime_ms: u16,
     metrics: metrics::Metrics,
-    // Keep the factory and its default input/output devices alive until teardown.
-    _devices: Option<Devices>,
+}
+
+/// Construct lazily for the first peer. Keep recording off until the room
+/// has a connected listener and microphone permission.
+pub struct Media {
+    microphone: RtcAudioTrack,
+    source: NativeVideoSource,
+    devices: Devices,
+}
+
+fn video_source() -> NativeVideoSource {
+    let source = NativeVideoSource::new(
+        VideoResolution {
+            width: 2560,
+            height: 1440,
+        },
+        true,
+    );
+    // End the source's automatic black-frame warmup before attaching a track.
+    // This avoids continuously encoding a placeholder in voice-only calls.
+    source.capture_frame(&VideoFrame::new(
+        VideoRotation::VideoRotation0,
+        I420Buffer::new_black(16, 16),
+    ));
+
+    source
+}
+
+impl Media {
+    pub fn open() -> Result<Self> {
+        let factory = PeerConnectionFactory::with_zero_playout_delay();
+        factory.set_adm_recording_enabled(false);
+        ensure!(factory.acquire_platform_adm(), "Audio unavailable");
+        factory.set_adm_playout_enabled(true);
+        let microphone = factory.create_device_audio_track("microphone");
+        microphone.set_enabled(false);
+        Ok(Self {
+            devices: Devices(factory),
+            microphone,
+            source: video_source(),
+        })
+    }
+
+    pub fn source(&self) -> NativeVideoSource {
+        self.source.clone()
+    }
+
+    pub fn record(&self, on: bool) -> bool {
+        let factory = &self.devices.0;
+        if on {
+            // The ADM proxy treats StartRecording as a no-op while disabled.
+            // Reinitialize explicitly after negotiation or a previous mute.
+            factory.set_adm_recording_enabled(true);
+            if factory.recording_devices() > 0
+                && factory.init_recording()
+                && factory.start_recording()
+            {
+                self.microphone.set_enabled(true);
+                return true;
+            }
+        }
+        self.microphone.set_enabled(false);
+        factory.stop_recording();
+        factory.set_adm_recording_enabled(false);
+        false
+    }
+
+    pub fn peer(
+        &self,
+        tx: mpsc::Sender<Signal>,
+        render: impl Fn(BoxVideoFrame) + Send + Sync + 'static,
+    ) -> Result<Peer> {
+        Peer::build(
+            &self.devices.0,
+            self.microphone.clone(),
+            self.source(),
+            tx,
+            10,
+            render,
+        )
+    }
 }
 
 impl Peer {
-    /// Requires a Tokio runtime, microphone permission and explicit LAN approval.
-    pub fn new(
-        tx: mpsc::Sender<Signal>,
-        ptime_ms: u16,
-        render: impl Fn(BoxVideoFrame) + Send + Sync + 'static,
-    ) -> Result<Self> {
-        ensure!(
-            matches!(ptime_ms, 10 | 20),
-            "Expected a 10 or 20 ms packet interval"
-        );
-        let factory = PeerConnectionFactory::with_zero_playout_delay();
-        ensure!(
-            factory.acquire_platform_adm(),
-            "Cannot open the system audio devices"
-        );
-        let devices = Devices(factory.clone());
-        factory.set_adm_recording_enabled(true);
-        factory.set_adm_playout_enabled(true);
-        let microphone = factory.create_device_audio_track("microphone");
-        let mut peer = Self::build(&factory, microphone, tx, ptime_ms, render)?;
-        peer._devices = Some(devices);
-        Ok(peer)
-    }
-
     fn build(
         factory: &PeerConnectionFactory,
         microphone: RtcAudioTrack,
+        source: NativeVideoSource,
         tx: mpsc::Sender<Signal>,
         ptime_ms: u16,
         render: impl Fn(BoxVideoFrame) + Send + Sync + 'static,
@@ -71,19 +128,6 @@ impl Peer {
         let mut config = RtcConfiguration::default();
         config.continual_gathering_policy = ContinualGatheringPolicy::GatherOnce;
         let pc = factory.create_peer_connection(config)?;
-        let source = NativeVideoSource::new(
-            VideoResolution {
-                width: 2560,
-                height: 1440,
-            },
-            true,
-        );
-        // End the source's automatic black-frame warmup before attaching a track.
-        // This avoids continuously encoding a placeholder in voice-only calls.
-        source.capture_frame(&VideoFrame::new(
-            VideoRotation::VideoRotation0,
-            I420Buffer::new_black(16, 16),
-        ));
         let screen = factory.create_video_track("screen", source.clone());
         screen.set_enabled(false);
         negotiation::configure(factory, &pc, &microphone, &screen)?;
@@ -136,7 +180,6 @@ impl Peer {
             tx,
             ptime_ms,
             metrics: metrics::Metrics::new(factory),
-            _devices: None,
         })
     }
 
@@ -148,10 +191,32 @@ impl Peer {
         self.microphone.set_enabled(!muted);
     }
 
+    pub fn quality(&self, level: u8) -> Result<()> {
+        for sender in self.pc.senders() {
+            if !matches!(sender.track(), Some(MediaStreamTrack::Video(_))) {
+                continue;
+            }
+            let mut params = sender.parameters();
+            for encoding in &mut params.encodings {
+                encoding.max_framerate = Some(match level {
+                    0 => 60.,
+                    1 => 30.,
+                    _ => 15.,
+                });
+                encoding.scale_resolution_down_by = Some(if level >= 3 { 2. } else { 1. });
+            }
+            sender.set_parameters(params)?;
+        }
+        Ok(())
+    }
+
     pub fn sharing(&self, enabled: bool) {
         self.screen.set_enabled(enabled);
     }
 
+    pub fn close(&self) {
+        self.pc.close();
+    }
     pub fn state(&self) -> &'static str {
         match self.pc.connection_state() {
             PeerConnectionState::New | PeerConnectionState::Connecting => "connecting",
@@ -220,7 +285,7 @@ impl Peer {
                     .await?;
             }
             Signal::Bye => self.pc.close(),
-            Signal::Sharing(_) => {} // handled by the session manager
+            Signal::Profile { .. } | Signal::Sharing(_) => {} // handled by the session manager
         }
         Ok(())
     }

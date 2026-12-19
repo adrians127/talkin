@@ -33,6 +33,7 @@ async fn loopback(ptime: u16, width: u32, height: u32, seconds: u64) -> Result<(
     let a = Peer::build(
         &a_factory,
         a_factory.create_audio_track("a", a_source.clone()),
+        video_source(),
         host.tx,
         ptime,
         drop,
@@ -40,6 +41,7 @@ async fn loopback(ptime: u16, width: u32, height: u32, seconds: u64) -> Result<(
     let b = Peer::build(
         &b_factory,
         b_factory.create_audio_track("b", b_source.clone()),
+        video_source(),
         guest.tx,
         ptime,
         move |f| {
