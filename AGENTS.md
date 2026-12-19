@@ -3,9 +3,27 @@
 This repository is public. Keep recordings, trial reports and credentials local.
 Use main for reviewed integration, short feature branches
 and separate worktrees for parallel changes. Use small Conventional Commits in English.
-Get an independent review by another agent and run the applicable checks before merging.
-Run pnpm check, pnpm test:integration and pnpm test:e2e at the root for integration.
 Document decisions in docs/adr. Keep code, comments and documentation in English.
+
+## Before opening or updating a pull request
+
+Write focused unit tests for new or changed behavior and add a regression test
+for each bug fix. Keep the default `pnpm test` suite fast and deterministic.
+
+At the end of each change, before opening or updating a PR:
+
+1. Run `pnpm check` at the repository root. It must pass formatting
+   (`pnpm format:check`), linting (`pnpm lint`), type checks and the full
+   fast test suite (`pnpm test`).
+2. Launch a separate GPT Luna (`gpt-6-luna`) agent to independently review
+   the final diff against `main` for bugs, regressions and missing tests.
+   Resolve findings and repeat the checks and review after any edits.
+3. Report the check and review results in the PR. If a required step fails
+   or is unavailable, report the blocker before publishing and wait until
+   the step succeeds.
+
+Before merging, also run `pnpm test:integration` and `pnpm test:e2e` at the
+repository root. These longer suites are separate from the fast PR checks.
 
 ## Finishing work
 
