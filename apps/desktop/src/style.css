@@ -515,3 +515,30 @@ main.full {
   width: auto;
   flex: none;
 }
+.controls[hidden] {
+  display: none;
+}
+.controls {
+  flex-wrap: wrap;
+  font-size: 13px;
+  gap: 8px;
+}
+.controls select {
+  width: auto;
+  max-width: min(100%, 14rem);
+  font-size: 13px;
+  padding: 6px 8px;
+}
+.controls select + select {
+  width: 6rem;
+}
+.controls bdi {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.receiver {
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}

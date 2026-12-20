@@ -71,3 +71,52 @@ test("diagnostic export can be retried", async () => {
   await screen.findByText(/test.json/);
   expect(screen.queryByRole("alert")).toBeNull();
 });
+
+test("video choices preserve the other preference and expose receiver measurements", async () => {
+  const { VideoControls } = await import("./VideoControls");
+  const { copy } = await import("./i18n");
+  const command = vi.fn();
+  mockIPC((name, args) => command(name, args));
+  const playback = {
+    stream: "stream-1",
+    preferences: { quality: "Readability", codec: "Vp9" },
+    available: ["Vp9"],
+    applied: null,
+    width: 1920,
+    height: 1080,
+    fps: 58.7,
+    codec: "Vp9",
+    failed: false,
+    pending: false,
+  };
+  const controls = () => (
+    <VideoControls
+      session={{ playback } as import("@talkin/contracts").Snapshot}
+      t={copy("en")}
+      pending={false}
+      run={async (action) => {
+        await action();
+      }}
+    />
+  );
+  const view = render(controls());
+  expect(screen.getByText("1920×1080 · 59 FPS · VP9")).toBeDefined();
+  expect(
+    (screen.getByText(/H.265 — Unsupported/) as HTMLOptionElement).disabled,
+  ).toBe(true);
+  await userEvent.selectOptions(
+    screen.getByLabelText("Video quality"),
+    "P1080x120",
+  );
+  expect(command).toHaveBeenCalledWith("set_video_preferences", {
+    stream: "stream-1",
+    preferences: { quality: "P1080x120", codec: "Vp9" },
+  });
+  playback.pending = true;
+  view.rerender(controls());
+  expect(screen.getByRole("status").textContent).toBe("Applying…");
+  playback.pending = false;
+  playback.failed = true;
+  view.rerender(controls());
+  expect(screen.getByRole("alert").textContent).toBe(copy("en").quality);
+});

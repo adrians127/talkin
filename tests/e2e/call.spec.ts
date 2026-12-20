@@ -35,6 +35,7 @@ test.beforeEach(async ({ page }) => {
       muted: false,
       preparing: false,
       receiving: false,
+      playback: null,
       sharing: false,
       stats: [],
       samples: 0,
@@ -70,6 +71,11 @@ test.beforeEach(async ({ page }) => {
               ];
             case "preferences":
               state.settings = args.settings as Settings;
+              return;
+            case "set_video_preferences":
+              if (state.playback && args.stream === state.playback.stream)
+                state.playback.preferences =
+                  args.preferences as typeof state.playback.preferences;
               return;
             case "viewport":
               document.body.dataset.width = String(args.width);
@@ -131,17 +137,43 @@ test("native viewport, fullscreen panel, Escape and automatic exit", async ({
   await page.setViewportSize({ width: 900, height: 640 });
   await page.evaluate(
     (p) =>
-      window.update({ participants: p, presenter: "peer", receiving: true }),
+      window.update({
+        participants: p,
+        presenter: "peer",
+        receiving: true,
+        playback: {
+          stream: "share",
+          preferences: { quality: "Readability", codec: "Auto" },
+          available: ["Vp9", "Av1"],
+          applied: null,
+          pending: false,
+          failed: false,
+          width: 1920,
+          height: 1080,
+          fps: 59.8,
+          codec: "Vp9",
+        },
+      }),
     participants,
   );
   const video = page.getByLabel("Shared screen");
   const width = () => page.evaluate(() => Number(document.body.dataset.width));
   await expect.poll(width).toBeGreaterThan(0);
+  await expect(page.getByText("1920×1080 · 60 FPS · VP9")).toBeVisible();
+  await page.getByLabel("Video quality").selectOption("P1440x120");
+  await expect(page.getByLabel("Video quality")).toHaveValue("P1440x120");
+  await expect(page.locator("option[value=H265]")).toBeDisabled();
   const initial = await width();
   await page.getByLabel("Full screen", { exact: true }).click();
   await expect.poll(width).toBeGreaterThan(initial);
   const exit = page.getByLabel("Exit full screen");
   await expect(exit).toBeVisible();
+  await page.getByLabel("Codec").selectOption("Av1");
+  await expect(page.getByLabel("Codec")).toHaveValue("Av1");
+  await page.getByLabel("Codec").focus();
+  await page.waitForTimeout(3200);
+  await expect(exit).toBeVisible();
+  await page.getByLabel("Codec").blur();
   await expect(exit).toBeHidden({ timeout: 5000 });
   await page.mouse.move(150, 160);
   await expect(exit).toBeVisible();

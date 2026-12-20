@@ -4,6 +4,7 @@ import { Maximize, Minimize, MicOff } from "lucide-react";
 import { Mute, hasPeer } from "./Call";
 import type { Props } from "./session";
 
+import { VideoControls } from "./VideoControls";
 function Signal() {
   return (
     <svg className="signal" viewBox="0 0 536 206" aria-hidden="true">
@@ -84,9 +85,14 @@ function RemoteVideo(props: Props) {
     function move() {
       setPanel(true);
       window.clearTimeout(timer);
-      timer = window.setTimeout(() => setPanel(false), 3000);
+      timer = window.setTimeout(
+        () => setPanel(!!document.querySelector(".controls select:focus")),
+        3000,
+      );
     }
     function escape(event: KeyboardEvent) {
+      move();
+      if (event.target instanceof HTMLSelectElement) return;
       if (event.key === "Escape")
         void invoke("fullscreen", { enabled: false })
           .then(() => setFull(false))
@@ -109,12 +115,14 @@ function RemoteVideo(props: Props) {
     window.addEventListener("resize", resize);
     window.addEventListener("mousemove", move);
     window.addEventListener("keydown", escape);
+    window.addEventListener("focusout", move);
     return () => {
       window.clearTimeout(timer);
       window.clearTimeout(sync);
       window.removeEventListener("resize", resize);
       window.removeEventListener("mousemove", move);
       window.removeEventListener("keydown", escape);
+      window.removeEventListener("focusout", move);
       void invoke("fullscreen", { enabled: false }).catch(() => {});
     };
   }, [full]);
@@ -126,16 +134,16 @@ function RemoteVideo(props: Props) {
         aria-label={t.video}
         onDoubleClick={toggle}
       />
-      {(!full || panel) && (
-        <div className="controls">
-          <bdi>{presenter?.name}</bdi>
-          {failed && <span role="alert">{t.failure}</span>}
-          {full && <Mute {...props} />}
-          <button onClick={toggle} aria-label={full ? t.exitFull : t.full}>
-            {full ? <Minimize /> : <Maximize />}
-          </button>
-        </div>
-      )}
+
+      <div className="controls" hidden={full && !panel}>
+        <bdi>{presenter?.name}</bdi>
+        <VideoControls {...props} />
+        {failed && <span role="alert">{t.failure}</span>}
+        {full && <Mute {...props} />}
+        <button onClick={toggle} aria-label={full ? t.exitFull : t.full}>
+          {full ? <Minimize /> : <Maximize />}
+        </button>
+      </div>
     </main>
   );
 }
