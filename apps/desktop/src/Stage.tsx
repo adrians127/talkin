@@ -4,7 +4,7 @@ import { Maximize, Minimize, MicOff } from "lucide-react";
 import { Mute, hasPeer } from "./Call";
 import type { Props } from "./session";
 
-import { VideoControls } from "./VideoControls";
+import { OutgoingStats, VideoControls } from "./VideoControls";
 function Signal() {
   return (
     <svg className="signal" viewBox="0 0 536 206" aria-hidden="true">
@@ -78,6 +78,12 @@ function LocalPreview({ session, t }: Props) {
       <div className="preview-status">
         <strong>{t.sharing}</strong>
         {session.muted && <MicOff size={16} aria-label={t.muted} />}
+        {session.source && (
+          <div>
+            {t.source} · {session.source.join("×")}
+          </div>
+        )}
+        <OutgoingStats session={session} t={t} />
         {!hasPeer(session) && <span>{t.waitingShare}</span>}
         {failed && <span role="alert">{t.failure}</span>}
       </div>

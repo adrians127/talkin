@@ -345,6 +345,32 @@ main {
   color: var(--muted);
   font-size: 13px;
 }
+.outgoing {
+  flex: 1 1 100%;
+  min-width: 0;
+  max-height: 20vh;
+  overflow: auto;
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+.outgoing > div {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 0 12px;
+  padding: 5px 0;
+  border-top: 1px solid var(--line);
+}
+.outgoing dt {
+  flex: 1 1 6rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: #f0f3f8;
+}
+.outgoing dd {
+  margin: 0;
+}
 .preview-status strong {
   color: var(--mint);
 }

@@ -19,6 +19,7 @@ use tokio::{
 struct Remote {
     person: Participant,
     report: Value,
+    outgoing: Option<(Uuid, OutgoingVideo)>,
     playback: Option<VideoPlaybackState>,
     local_voice: bool,
 }
@@ -78,6 +79,43 @@ impl Drop for Connection {
     }
 }
 
+// WebRTC keeps the previous encode counters across shares on the same connection.
+// Establish a baseline before enabling the encoder for each new share.
+#[derive(Default)]
+struct SenderStats {
+    stream: Option<Uuid>,
+    baseline: Option<u64>,
+    started: bool,
+}
+
+impl SenderStats {
+    fn sample(&mut self, report: &Value) -> Option<(Uuid, OutgoingVideo)> {
+        let stream = self.stream?;
+        let video = &report["videoOut"];
+        let count = video["encoded"].as_u64().unwrap_or_default();
+        let baseline = self.baseline.get_or_insert(count);
+        if count < *baseline {
+            *baseline = 0;
+        }
+        self.started |= count > *baseline;
+        let width = u32::try_from(video["width"].as_u64()?).ok()?;
+        let height = u32::try_from(video["height"].as_u64()?).ok()?;
+        if !self.started || count == 0 || width == 0 || height == 0 {
+            return None;
+        }
+        Some((
+            stream,
+            OutgoingVideo {
+                width,
+                height,
+                fps: video["fps"].as_f64(),
+                codec: video["codec"].as_str().and_then(VideoCodec::from_mime),
+                bps: video["bitrateBps"].as_f64(),
+            },
+        ))
+    }
+}
+
 // A slow SDP operation or stats request can only stall its own peer.
 async fn drive(
     local: std::net::Ipv4Addr,
@@ -93,6 +131,7 @@ async fn drive(
         timeout(limit, peer.offer()).await??;
     }
     let mut video = Playback::new(&peer, &link.tx, offer);
+    let mut sender = SenderStats::default();
     let mut negotiated = false;
     let mut tick = interval(Duration::from_millis(250));
     tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
@@ -101,7 +140,11 @@ async fn drive(
     loop {
         tokio::select! {
             command = commands.recv() => {
-                video.command(command.context("closed")?)?;
+                let command = command.context("closed")?;
+                if let Command::Share(stream) = &command {
+                    sender = SenderStats { stream: *stream, ..Default::default() };
+                }
+                video.command(command)?;
                 remote.send_modify(|r| r.playback = video.snapshot());
             },
             frame = link.rx.recv() => match frame.context("closed")? {
@@ -139,12 +182,14 @@ async fn drive(
                 if !remote.borrow().person.connected {
                     peer.transmit(true)?;
                 }
+                let outgoing = sender.sample(&report);
                 timeout(limit, video.tick(&mut report)).await??;
                 remote.send_modify(|r| {
                     r.playback = video.snapshot();
                     r.person.connected = true;
                     r.person.speaking = !r.person.muted && speaking(&mut voice,&report["audioIn"]["level"]);
                     r.local_voice = speaking(&mut own,&report["inputLevel"]);
+                    r.outgoing = outgoing;
                     r.report = report;
                 });
             }
@@ -336,6 +381,7 @@ pub(super) async fn run(
             },
             _ = preview.tick(), if capture.is_some() => {
                 if let Some(frame) = capture.as_ref().and_then(Capture::take_preview) {
+                    state.source = Some((frame.buffer.width(), frame.buffer.height()));
                     render(frame);
                 }
                 continue;
@@ -386,6 +432,7 @@ pub(super) async fn run(
             broadcast(&peers, profile(&state));
         }
         if was_sharing != state.sharing {
+            state.source = None;
             stream = state.sharing.then(Uuid::new_v4);
             for c in peers.values() {
                 if !state.sharing {
@@ -414,6 +461,11 @@ pub(super) async fn run(
             let remote = c.remote.borrow();
             let mut person = remote.person.clone();
             person.sharing = presenter == Some(other);
+            person.outgoing = remote
+                .outgoing
+                .as_ref()
+                .filter(|(id, _)| Some(*id) == stream && person.connected)
+                .map(|(_, video)| video.clone());
             if person.connected {
                 discovery.connected(c.ip);
             }
@@ -434,6 +486,31 @@ pub(super) async fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn sender_stats_require_new_frames_and_use_outbound_measurements() {
+        let id = Uuid::new_v4();
+        let mut stats = SenderStats {
+            stream: Some(id),
+            ..Default::default()
+        };
+        let mut report = serde_json::json!({
+            "videoIn": {"codec":"video/AV1"},
+            "videoOut": {"encoded":12, "width":1920, "height":1080, "fps":59.8,
+                "codec":"video/H264", "bitrateBps":3200000}
+        });
+        assert!(stats.sample(&report).is_none());
+        assert!(stats.sample(&report).is_none());
+        report["videoOut"]["encoded"] = 13.into();
+        let (stream, video) = stats.sample(&report).unwrap();
+        assert_eq!(stream, id);
+        assert_eq!((video.width, video.height), (1920, 1080));
+        assert_eq!(video.fps, Some(59.8));
+        assert_eq!(video.codec, Some(VideoCodec::H264));
+        assert_eq!(video.bps, Some(3200000.));
+        report["videoOut"]["bitrateBps"] = Value::Null;
+        assert!(stats.sample(&report).unwrap().1.bps.is_none());
+        assert!(SenderStats::default().sample(&report).is_none());
+    }
     #[test]
     fn deterministic_presenter() {
         let a = Uuid::from_u128(1);

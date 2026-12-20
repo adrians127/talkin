@@ -67,12 +67,22 @@ impl Default for Settings {
 }
 
 #[derive(Clone, Default, Serialize, TS)]
+pub struct OutgoingVideo {
+    pub width: u32,
+    pub height: u32,
+    pub fps: Option<f64>,
+    pub codec: Option<VideoCodec>,
+    pub bps: Option<f64>,
+}
+
+#[derive(Clone, Default, Serialize, TS)]
 pub struct Participant {
     pub id: String,
     pub name: String,
     pub connected: bool,
     pub muted: bool,
     pub speaking: bool,
+    pub outgoing: Option<OutgoingVideo>,
     pub sharing: bool,
 }
 
@@ -90,6 +100,7 @@ pub struct Snapshot {
     pub preparing: bool,
     pub sharing: bool,
     pub receiving: bool,
+    pub source: Option<(u32, u32)>,
     pub playback: Option<VideoPlaybackState>,
     pub stats: Vec<String>,
     pub samples: u32,
@@ -114,6 +125,7 @@ pub fn typescript() -> String {
         Microphone::decl(),
         Language::decl(),
         Settings::decl(),
+        OutgoingVideo::decl(),
         Participant::decl(),
         VideoQuality::decl(),
         VideoCodec::decl(),

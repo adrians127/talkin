@@ -13,6 +13,7 @@ const person = {
   muted: false,
   speaking: false,
   sharing: false,
+  outgoing: null,
 };
 const participants = [person, { ...person, id: "peer", speaking: true }];
 test.beforeEach(async ({ page }) => {
@@ -35,6 +36,7 @@ test.beforeEach(async ({ page }) => {
       muted: false,
       preparing: false,
       receiving: false,
+      source: null,
       playback: null,
       sharing: false,
       stats: [],
@@ -120,6 +122,63 @@ test("start and stop sharing alone, then share with a late arrival", async ({
   await expect(preview).toBeVisible();
   await expect.poll(width).toBeGreaterThan(0);
   await expect(page.getByText("Sharing your screen")).toBeVisible();
+});
+
+test("presenter sees source and independent outgoing measurements", async ({
+  page,
+}) => {
+  await page.evaluate(() =>
+    window.update({ sharing: true, source: [2560, 1440] }),
+  );
+  await expect(page.getByText("Source · 2560×1440")).toBeVisible();
+  const stats = page.getByLabel("Outgoing video");
+  await expect(stats).toHaveCount(0);
+  await page.evaluate(
+    (people) => window.update({ participants: people }),
+    participants,
+  );
+  await expect(stats).toContainText("Waiting for video stats");
+  await page.evaluate(
+    (me) =>
+      window.update({
+        participants: [
+          me,
+          {
+            ...me,
+            id: "a",
+            name: "Alice",
+            outgoing: {
+              width: 1920,
+              height: 1080,
+              fps: 59.8,
+              codec: "H264",
+              bps: 3200000,
+            },
+          },
+          {
+            ...me,
+            id: "b",
+            name: "Bob",
+            outgoing: {
+              width: 1280,
+              height: 720,
+              fps: 30,
+              codec: "Vp9",
+              bps: 820000,
+            },
+          },
+        ],
+      }),
+    person,
+  );
+  await expect(stats.locator("div").filter({ hasText: "Alice" })).toContainText(
+    "1920×1080 · 60 FPS · H.264 · 3.2 Mbps",
+  );
+  await expect(stats.locator("div").filter({ hasText: "Bob" })).toContainText(
+    "1280×720 · 30 FPS · VP9 · 820 kbps",
+  );
+  await page.getByText("Stop sharing").click();
+  await expect(stats).toHaveCount(0);
 });
 
 test("solo mute, duplicate names, microphone retry and monitor selection", async ({

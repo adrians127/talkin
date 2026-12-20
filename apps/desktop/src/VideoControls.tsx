@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
+  OutgoingVideo,
   VideoCodec,
   VideoQuality,
   VideoPreferences,
@@ -13,6 +14,42 @@ const codecs: Record<VideoCodec, string> = {
   H264: "H.264",
   H265: "H.265",
 };
+export function videoSummary(video: Omit<OutgoingVideo, "bps">) {
+  return [
+    video.width + "×" + video.height,
+    (video.fps === null ? "–" : Math.round(video.fps)) + " FPS",
+    video.codec ? codecs[video.codec] : "–",
+  ].join(" · ");
+}
+
+export function OutgoingStats({ session, t }: Pick<Props, "session" | "t">) {
+  const viewers = session.participants.slice(1).filter((p) => p.connected);
+  if (!viewers.length) return null;
+  return (
+    <dl className="outgoing" aria-label={t.outgoing}>
+      {viewers.map(({ id, name, outgoing }) => (
+        <div key={id}>
+          <dt>
+            <bdi title={name}>{name}</bdi>
+          </dt>
+          <dd>
+            {outgoing ? videoSummary(outgoing) : t.measuring}
+            {outgoing && outgoing.bps !== null && (
+              <>
+                {" "}
+                ·{" "}
+                {outgoing.bps >= 1000000
+                  ? (outgoing.bps / 1000000).toFixed(1) + " Mbps"
+                  : Math.round(outgoing.bps / 1000) + " kbps"}
+              </>
+            )}
+          </dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
 export function VideoControls({ session, run, pending, t }: Props) {
   const video = session.playback;
   if (!video) return null;
@@ -79,11 +116,7 @@ export function VideoControls({ session, run, pending, t }: Props) {
       {video.pending && <span role="status">{t.switching}</span>}
       {video.failed && <span role="alert">{t.quality}</span>}
       {video.width > 0 && video.height > 0 && (
-        <span className="receiver">
-          {video.width}×{video.height} ·{" "}
-          {video.fps === null ? "–" : Math.round(video.fps)} FPS ·{" "}
-          {video.codec ? codecs[video.codec] : "–"}
-        </span>
+        <span className="receiver">{videoSummary(video)}</span>
       )}
     </>
   );
