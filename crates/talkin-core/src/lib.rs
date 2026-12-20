@@ -3,6 +3,7 @@
 mod contracts;
 mod room;
 mod trial;
+mod video;
 
 use anyhow::{ensure, Context, Result};
 pub use contracts::*;
@@ -20,6 +21,7 @@ use uuid::Uuid;
 
 pub enum Control {
     Mute(bool),
+    Video(Uuid, VideoPreferences),
     Share(Option<u64>),
     Retry,
     Rename(String),

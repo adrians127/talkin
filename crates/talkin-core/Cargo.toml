@@ -15,3 +15,6 @@ talkin-rtc = {path="../talkin-rtc"}
 libwebrtc.workspace = true
 uuid = {version = "1", features = ["v4"]}
 futures-util = "0.3"
+
+[dev-dependencies]
+talkin-rtc = {path="../talkin-rtc",features=["test-peer"]}

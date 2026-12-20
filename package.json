@@ -16,7 +16,7 @@
     "test:integration": "cargo test --workspace --tests",
     "test:e2e": "playwright test",
     "bench:audio": "cargo run -p media-bench -- audio",
-    "bench:video": "cargo run -p media-bench -- video && cargo test -p talkin-rtc probe_1440p60 -- --ignored --nocapture",
+    "bench:video": "cargo run -p media-bench -- video && cargo test -p talkin-rtc probe_1440p -- --ignored --nocapture --test-threads=1",
     "package": "node tools/package.mjs",
     "contracts": "cargo run -p talkin-core --bin contracts"
   },

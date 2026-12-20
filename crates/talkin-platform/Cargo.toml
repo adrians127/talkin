@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
+talkin-rtc = {path="../talkin-rtc"}
 anyhow.workspace = true
 tokio.workspace = true
 libwebrtc.workspace = true

@@ -5,7 +5,11 @@ use tokio::time::{interval, timeout, Duration};
 #[tokio::test]
 async fn native_media_loopback() -> Result<()> {
     for ptime in [10, 20] {
-        timeout(Duration::from_secs(8), loopback(ptime, 320, 180, 1)).await??;
+        timeout(
+            Duration::from_secs(8),
+            loopback(ptime, 320, 180, 1, 60, VideoCodec::Auto),
+        )
+        .await??;
     }
     Ok(())
 }
@@ -13,10 +17,34 @@ async fn native_media_loopback() -> Result<()> {
 #[tokio::test]
 #[ignore = "On-demand synthetic performance probe"]
 async fn probe_1440p60() -> Result<()> {
-    timeout(Duration::from_secs(20), loopback(10, 2560, 1440, 5)).await?
+    timeout(
+        Duration::from_secs(20),
+        loopback(10, 2560, 1440, 5, 60, VideoCodec::Auto),
+    )
+    .await?
 }
 
-async fn loopback(ptime: u16, width: u32, height: u32, seconds: u64) -> Result<()> {
+#[tokio::test]
+#[ignore = "On-demand per-codec performance probe"]
+async fn probe_1440p120() -> Result<()> {
+    for codec in VideoCodec::ALL {
+        timeout(
+            Duration::from_secs(30),
+            loopback(10, 2560, 1440, 5, 120, codec),
+        )
+        .await??;
+    }
+    Ok(())
+}
+
+async fn loopback(
+    ptime: u16,
+    width: u32,
+    height: u32,
+    seconds: u64,
+    fps: u16,
+    codec: VideoCodec,
+) -> Result<()> {
     let a_factory = PeerConnectionFactory::with_zero_playout_delay();
     let b_factory = PeerConnectionFactory::with_zero_playout_delay();
     let lan = talkin_network::interfaces()?
@@ -71,6 +99,31 @@ async fn loopback(ptime: u16, width: u32, height: u32, seconds: u64) -> Result<(
         peer.verified_stats(lan_ip, lan_ip).await?;
         peer.transmit(true)?;
     }
+    let selected = a.negotiated().context("missing negotiated video")?;
+    assert_eq!(b.negotiated(), Some(selected));
+    let requested = if codec == VideoCodec::Auto && ptime == 20 {
+        a.available()
+            .into_iter()
+            .find(|c| *c != selected)
+            .unwrap_or(selected)
+    } else if codec == VideoCodec::Auto {
+        selected
+    } else {
+        codec
+    };
+    if !a.available().contains(&requested) {
+        println!("{requested:?} unavailable");
+        return Ok(());
+    }
+    let switch_at = if ptime == 20 { 30 } else { 0 };
+    a.quality(
+        VideoProfile {
+            height: 1440,
+            fps,
+            codec: requested,
+        },
+        true,
+    )?;
     a.sharing(true);
     // Eight initialized frames with a moving stripe, reused without mutation.
     let frames: Vec<_> = (0..8)
@@ -87,13 +140,28 @@ async fn loopback(ptime: u16, width: u32, height: u32, seconds: u64) -> Result<(
         *sample = if (i / 24) % 2 == 0 { 2048 } else { -2048 };
     }
     let mut audio_clock = interval(Duration::from_millis(10));
-    let mut video_clock = interval(Duration::from_secs_f64(1.0 / 60.0));
+    let mut video_clock = interval(Duration::from_secs_f64(1.0 / f64::from(fps)));
     video_clock.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut frame_index = 0;
     let mut audio_frames = 0;
     let _ = a.stats().await?;
     let _ = b.stats().await?;
     while audio_frames < seconds * 100 {
+        if requested != selected && audio_frames == switch_at && a.negotiated() != Some(requested) {
+            a.prefer(requested)?;
+            a.offer().await?;
+            loop {
+                tokio::select! {
+                    Some(msg)=guest.rx.recv()=>b.signal(msg).await?,
+                    Some(msg)=host.rx.recv()=>{
+                        let answer=matches!(msg,Signal::Answer(_));
+                        a.signal(msg).await?;
+                        if answer{break}
+                    }
+                }
+            }
+            assert_eq!(a.negotiated(), Some(requested));
+        }
         tokio::select! {
             _ = audio_clock.tick() => {
                 a_source.capture_frame(&tone).await?;
@@ -101,7 +169,7 @@ async fn loopback(ptime: u16, width: u32, height: u32, seconds: u64) -> Result<(
                 audio_frames+=1;
             }
             _ = video_clock.tick() => {
-                a.source.capture_frame(&frames[frame_index%frames.len()]);
+                a.source().capture_frame(&frames[frame_index%frames.len()]);
                 frame_index+=1;
             }
         }
@@ -110,7 +178,15 @@ async fn loopback(ptime: u16, width: u32, height: u32, seconds: u64) -> Result<(
     assert_eq!(render_rx.recv().await, Some((width, height)));
     let sent = a.verified_stats(lan_ip, lan_ip).await?;
     let received = b.verified_stats(lan_ip, lan_ip).await?;
-    println!("{ptime} ms: {sent} / {received}");
+    println!(
+        "{requested:?} at {fps} fps, {frame_index} input frames, {ptime} ms: {sent} / {received}"
+    );
+    assert_eq!(
+        received["videoIn"]["codec"]
+            .as_str()
+            .and_then(VideoCodec::from_mime),
+        Some(requested)
+    );
     for report in [&sent, &received] {
         // This is the exact metrics object stored by the local trial exporter.
         let exported = report.to_string();

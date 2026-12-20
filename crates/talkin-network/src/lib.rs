@@ -1,6 +1,17 @@
 //! Discovery and per-peer signaling on one approved IPv4 network.
 
+mod video;
 use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+pub use video::*;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SwitchId {
+    pub stream: Uuid,
+    pub revision: u32,
+    pub attempt: Uuid,
+    pub codec: VideoCodec,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(
@@ -21,7 +32,26 @@ pub enum Signal {
         name: String,
         muted: bool,
     },
-    Sharing(bool),
+    Sharing(Option<Uuid>),
+    Capabilities(Vec<VideoCodec>),
+    Preferences {
+        stream: Uuid,
+        revision: u32,
+        preferences: VideoPreferences,
+    },
+    Applying {
+        stream: Uuid,
+        revision: u32,
+    },
+    Applied {
+        stream: Uuid,
+        revision: u32,
+        profile: Option<VideoProfile>,
+    },
+    Switch(SwitchId),
+    VideoOffer(SwitchId, String),
+    VideoAnswer(SwitchId, String),
+    Switched(SwitchId, bool),
     Bye,
 }
 

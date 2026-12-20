@@ -1,9 +1,6 @@
 //! Native capture is thread-affine. Only decoded frames cross into the UI thread.
 use anyhow::{bail, ensure, Result};
-use libwebrtc::{
-    video_frame::{BoxVideoFrame, VideoFormatType, VideoFrame, VideoRotation},
-    video_source::native::NativeVideoSource,
-};
+use libwebrtc::video_frame::{BoxVideoFrame, VideoFormatType, VideoFrame, VideoRotation};
 use std::{ffi::c_void, ptr, thread, time::Duration};
 use tokio::sync::oneshot;
 
@@ -72,7 +69,7 @@ impl Drop for Stream {
 
 impl Stream {
     #[cfg(target_os = "macos")]
-    fn poll(&self, source: &NativeVideoSource) -> Result<bool> {
+    fn poll(&self, source: &talkin_rtc::Fanout) -> Result<bool> {
         let mut cv = ptr::null_mut();
         // SAFETY: tk_poll transfers a retained CVPixelBuffer on success.
         let result = unsafe { tk_poll(self.0, &mut cv) };
@@ -88,7 +85,7 @@ impl Stream {
     }
 
     #[cfg(windows)]
-    fn poll(&self, source: &NativeVideoSource) -> Result<bool> {
+    fn poll(&self, source: &talkin_rtc::Fanout) -> Result<bool> {
         use libwebrtc::{native::yuv_helper::argb_to_i420, video_frame::I420Buffer};
         let (mut data, mut w, mut h, mut pitch) = (ptr::null(), 0, 0, 0);
         // SAFETY: valid out parameters, handle remains owned by this thread.
@@ -127,7 +124,7 @@ impl Capture {
     pub fn running(&self) -> bool {
         !self._stop.is_closed()
     }
-    pub async fn start(id: u64, source: NativeVideoSource) -> Result<Self> {
+    pub async fn start(id: u64, source: talkin_rtc::Fanout) -> Result<Self> {
         ensure!(displays().contains(&id), "Display is no longer available");
         let epoch = generation();
         let (stop, mut cancel) = oneshot::channel();
@@ -147,12 +144,15 @@ impl Capture {
                 while epoch == generation()
                     && matches!(cancel.try_recv(), Err(oneshot::error::TryRecvError::Empty))
                 {
-                    match stream.poll(&source) {
+                    let started = std::time::Instant::now();
+                    let wait = match stream.poll(&source) {
                         Err(_) => break,
-                        Ok(frame) => {
-                            thread::sleep(Duration::from_millis(if frame { 12 } else { 2 }))
+                        Ok(true) => {
+                            Duration::from_secs_f64(1. / 120.).saturating_sub(started.elapsed())
                         }
-                    }
+                        Ok(false) => Duration::from_millis(1),
+                    };
+                    thread::sleep(wait);
                 }
             })?;
         if wait.await.is_err() {

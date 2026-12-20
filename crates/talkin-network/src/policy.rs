@@ -109,7 +109,10 @@ pub(crate) fn filter(mut signal: Signal, sender: Ipv4Addr) -> io::Result<Option<
         {
             return Err(malformed())
         }
-        Signal::Offer(sdp) | Signal::Answer(sdp) => *sdp = sanitize_sdp(sdp, sender)?,
+        Signal::VideoOffer(_, sdp)
+        | Signal::VideoAnswer(_, sdp)
+        | Signal::Offer(sdp)
+        | Signal::Answer(sdp) => *sdp = sanitize_sdp(sdp, sender)?,
         Signal::Ice {
             candidate,
             mid,

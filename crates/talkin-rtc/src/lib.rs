@@ -1,6 +1,10 @@
 //! Shared device engine with independent peer connections. One session task drives offer and signal in order.
 //! Only pass signals from the approved, IP-filtered talkin-network link here.
 
+mod fanout;
+pub use fanout::Fanout;
+use std::sync::{atomic::Ordering, Arc};
+use talkin_network::{VideoCodec, VideoProfile};
 mod metrics;
 mod negotiation;
 
@@ -11,7 +15,7 @@ use libwebrtc::{
     video_source::native::NativeVideoSource, video_stream::native::NativeVideoStream,
 };
 use serde_json::Value;
-use talkin_network::Signal;
+use talkin_network::{Signal, SwitchId};
 use tokio::{sync::mpsc, task::JoinHandle};
 
 struct Devices(PeerConnectionFactory);
@@ -27,7 +31,8 @@ pub struct Peer {
     pc: PeerConnection,
     microphone: RtcAudioTrack,
     screen: RtcVideoTrack,
-    source: NativeVideoSource,
+    sink: Arc<fanout::Sink>,
+    codecs: Vec<RtpCodecCapability>,
     renderer: JoinHandle<()>,
     tx: mpsc::Sender<Signal>,
     ptime_ms: u16,
@@ -38,7 +43,7 @@ pub struct Peer {
 /// has a connected listener and microphone permission.
 pub struct Media {
     microphone: RtcAudioTrack,
-    source: NativeVideoSource,
+    source: Fanout,
     devices: Devices,
 }
 
@@ -71,14 +76,13 @@ impl Media {
         Ok(Self {
             devices: Devices(factory),
             microphone,
-            source: video_source(),
+            source: Fanout::default(),
         })
     }
 
-    pub fn source(&self) -> NativeVideoSource {
+    pub fn source(&self) -> Fanout {
         self.source.clone()
     }
-
     pub fn record(&self, on: bool) -> bool {
         let factory = &self.devices.0;
         if on {
@@ -104,14 +108,16 @@ impl Media {
         tx: mpsc::Sender<Signal>,
         render: impl Fn(BoxVideoFrame) + Send + Sync + 'static,
     ) -> Result<Peer> {
-        Peer::build(
+        let peer = Peer::build(
             &self.devices.0,
             self.microphone.clone(),
-            self.source(),
+            video_source(),
             tx,
             10,
             render,
-        )
+        )?;
+        self.source.attach(&peer.sink);
+        Ok(peer)
     }
 }
 
@@ -175,7 +181,11 @@ impl Peer {
             pc,
             microphone,
             screen,
-            source,
+            sink: Arc::new(fanout::Sink {
+                source,
+                height: 0.into(),
+            }),
+            codecs: negotiation::video_codecs(factory),
             renderer,
             tx,
             ptime_ms,
@@ -184,7 +194,7 @@ impl Peer {
     }
 
     pub fn source(&self) -> NativeVideoSource {
-        self.source.clone()
+        self.sink.source.clone()
     }
 
     pub fn mute(&self, muted: bool) {
@@ -202,26 +212,75 @@ impl Peer {
         Ok(())
     }
 
-    pub fn quality(&self, level: u8) -> Result<()> {
-        for sender in self.pc.senders() {
-            if !matches!(sender.track(), Some(MediaStreamTrack::Video(_))) {
-                continue;
+    pub fn available(&self) -> Vec<VideoCodec> {
+        VideoCodec::ALL
+            .into_iter()
+            .filter(|v| {
+                self.codecs
+                    .iter()
+                    .any(|c| VideoCodec::from_mime(&c.mime_type) == Some(*v))
+            })
+            .collect()
+    }
+    pub fn prefer(&self, codec: VideoCodec) -> Result<()> {
+        ensure!(self.available().contains(&codec), "Unavailable codec");
+        let codecs = self
+            .codecs
+            .iter()
+            .filter(|c| {
+                VideoCodec::from_mime(&c.mime_type) == Some(codec)
+                    || c.mime_type.eq_ignore_ascii_case("video/rtx")
+            })
+            .cloned()
+            .collect();
+        self.pc
+            .transceivers()
+            .into_iter()
+            .find(|t| matches!(t.sender().track(), Some(MediaStreamTrack::Video(_))))
+            .context("Video track")?
+            .set_codec_preferences(codecs)?;
+        Ok(())
+    }
+    pub fn quality(&self, profile: VideoProfile, manual: bool) -> Result<()> {
+        let sender = self
+            .pc
+            .senders()
+            .into_iter()
+            .find(|s| matches!(s.track(), Some(MediaStreamTrack::Video(_))))
+            .context("Video sender")?;
+        let mut params = sender.parameters();
+        params.set_degradation_preference(if manual {
+            DegradationPreference::MaintainFramerateAndResolution
+        } else {
+            DegradationPreference::Balanced
+        });
+        for encoding in &mut params.encodings {
+            encoding.max_framerate = Some(profile.fps.into());
+        }
+        sender.set_parameters(params)?;
+        self.sink.height.store(profile.height, Ordering::Release);
+        Ok(())
+    }
+    pub async fn rollback(&self) -> Result<()> {
+        match self.pc.signaling_state() {
+            SignalingState::HaveLocalOffer => {
+                self.pc
+                    .set_local_description(SessionDescription::parse("", SdpType::Rollback)?)
+                    .await?
             }
-            let mut params = sender.parameters();
-            for encoding in &mut params.encodings {
-                encoding.max_framerate = Some(match level {
-                    0 => 60.,
-                    1 => 30.,
-                    _ => 15.,
-                });
-                encoding.scale_resolution_down_by = Some(if level >= 3 { 2. } else { 1. });
+            SignalingState::HaveRemoteOffer => {
+                self.pc
+                    .set_remote_description(SessionDescription::parse("", SdpType::Rollback)?)
+                    .await?
             }
-            sender.set_parameters(params)?;
+            _ => {}
         }
         Ok(())
     }
-
     pub fn sharing(&self, enabled: bool) {
+        if !enabled {
+            self.sink.height.store(0, Ordering::Release);
+        }
         self.screen.set_enabled(enabled);
     }
 
@@ -307,6 +366,13 @@ impl Peer {
     }
 
     pub async fn offer(&self) -> Result<()> {
+        self.send_offer(None).await
+    }
+    pub async fn switch(&self, id: SwitchId) -> Result<()> {
+        self.prefer(id.codec)?;
+        self.send_offer(Some(id)).await
+    }
+    async fn send_offer(&self, id: Option<SwitchId>) -> Result<()> {
         let offer = self
             .pc
             .create_offer(OfferOptions {
@@ -315,37 +381,58 @@ impl Peer {
                 offer_to_receive_video: None,
             })
             .await?;
-        self.publish(offer).await
+        self.publish(offer, id).await
     }
 
-    async fn publish(&self, desc: SessionDescription) -> Result<()> {
+    async fn publish(&self, desc: SessionDescription, id: Option<SwitchId>) -> Result<()> {
         let sdp = negotiation::audio_parameters(&desc.to_string(), self.ptime_ms)?;
         let local = SessionDescription::parse(&sdp, desc.sdp_type())?;
-        let message = if desc.sdp_type() == SdpType::Offer {
-            Signal::Offer(sdp)
-        } else {
-            Signal::Answer(sdp)
+        let message = match (desc.sdp_type(), id) {
+            (SdpType::Offer, Some(id)) => Signal::VideoOffer(id, sdp),
+            (_, Some(id)) => Signal::VideoAnswer(id, sdp),
+            (SdpType::Offer, None) => Signal::Offer(sdp),
+            _ => Signal::Answer(sdp),
         };
         // Applying the local description starts asynchronous ICE gathering. Enqueue
         // SDP first so a TCP receiver never sees a candidate before its description.
+        let initial = self.pc.current_local_description().is_none();
+        if !initial {
+            self.pc.set_local_description(local.clone()).await?;
+        }
         self.tx
             .send(message)
             .await
             .context("Signaling channel closed")?;
-        self.pc.set_local_description(local).await?;
+        if initial {
+            self.pc.set_local_description(local).await?;
+        }
         Ok(())
     }
 
+    pub fn negotiated(&self) -> Option<VideoCodec> {
+        let desc = self.pc.current_local_description()?;
+        let answer = if desc.sdp_type() == SdpType::Answer {
+            desc
+        } else {
+            self.pc.current_remote_description()?
+        };
+        negotiation::selected(&answer.to_string())
+    }
     pub async fn signal(&self, signal: Signal) -> Result<()> {
+        let id = if let Signal::VideoOffer(id, _) = &signal {
+            Some(*id)
+        } else {
+            None
+        };
         match signal {
-            Signal::Offer(sdp) => {
+            Signal::Offer(sdp) | Signal::VideoOffer(_, sdp) => {
                 self.pc
                     .set_remote_description(SessionDescription::parse(&sdp, SdpType::Offer)?)
                     .await?;
-                self.publish(self.pc.create_answer(AnswerOptions::default()).await?)
+                self.publish(self.pc.create_answer(AnswerOptions::default()).await?, id)
                     .await?;
             }
-            Signal::Answer(sdp) => {
+            Signal::Answer(sdp) | Signal::VideoAnswer(_, sdp) => {
                 self.pc
                     .set_remote_description(SessionDescription::parse(&sdp, SdpType::Answer)?)
                     .await?;
@@ -360,7 +447,7 @@ impl Peer {
                     .await?;
             }
             Signal::Bye => self.pc.close(),
-            Signal::Profile { .. } | Signal::Sharing(_) => {} // handled by the session manager
+            _ => {} // handled by the session manager
         }
         Ok(())
     }
@@ -377,3 +464,17 @@ impl Drop for Peer {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(feature = "test-peer")]
+pub fn synthetic(factory: &PeerConnectionFactory, tx: mpsc::Sender<Signal>) -> Result<Peer> {
+    use libwebrtc::audio_source::native::NativeAudioSource;
+    let audio = NativeAudioSource::new(AudioSourceOptions::default(), 48000, 1, 20);
+    Peer::build(
+        factory,
+        factory.create_audio_track("test", audio),
+        video_source(),
+        tx,
+        10,
+        drop,
+    )
+}

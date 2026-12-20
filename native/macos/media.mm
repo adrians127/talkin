@@ -103,7 +103,7 @@ extern "C" void *tk_start(uint64_t screenID) {
         CGFloat scale = MIN(1., MIN(2560./width,1440./height));
         config.width = (size_t)(width * scale) & ~1u;
         config.height = (size_t)(height * scale) & ~1u;
-        config.minimumFrameInterval = CMTimeMake(1,60);
+        config.minimumFrameInterval = CMTimeMake(1,120);
         config.queueDepth = 3;
         config.showsCursor = YES;
         config.capturesAudio = NO;

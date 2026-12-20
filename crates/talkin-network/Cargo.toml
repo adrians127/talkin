@@ -5,6 +5,7 @@ edition = "2021"
 publish = false
 
 [dependencies]
+ts-rs = "11"
 socket2 = { version = "0.6", features = ["all"] }
 uuid = {version = "1", features = ["v4","serde"] }
 if-addrs = "0.14"

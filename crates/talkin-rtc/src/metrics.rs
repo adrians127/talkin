@@ -21,7 +21,12 @@ impl Metrics {
             .codecs
             .into_iter()
             .map(|c| c.mime_type.to_ascii_lowercase())
-            .filter(|mime| matches!(mime.as_str(), "video/h264" | "video/av1" | "video/vp9"))
+            .filter(|mime| {
+                matches!(
+                    mime.as_str(),
+                    "video/h264" | "video/av1" | "video/vp9" | "video/h265"
+                )
+            })
             .collect::<BTreeSet<_>>();
         Self {
             capabilities: json!({"advertisedEncoders":hardware, "decoders":decoders}),
@@ -68,7 +73,7 @@ impl Metrics {
                         "width":stream.frame_width,"height":stream.frame_height,
                         "fps":stream.frames_per_second, "implementation":stream.encoder_implementation,
                         "powerEfficient":stream.power_efficient_encoder, "encoded":stream.frames_encoded,
-                        "encodeMs":(stream.frames_encoded > 0).then(|| stream.total_encode_time*1000.0/f64::from(stream.frames_encoded)),
+                        "totalEncodeMs":stream.total_encode_time*1000., "encodeMs":(stream.frames_encoded > 0).then(|| stream.total_encode_time*1000.0/f64::from(stream.frames_encoded)),
                     });
                 }
                 _ => {}
