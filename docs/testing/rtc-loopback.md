@@ -9,12 +9,12 @@ or capture permissions are used.
 
 ```sh
 cargo test -p talkin-rtc native_media_loopback -- --nocapture
-cargo test -p talkin-rtc probe_1440p60 -- --ignored --nocapture
+pnpm bench:video
 ```
 
 The first test checks mute, both 10 and 20 ms packetization, and delivery of a
 decoded 320×180 frame. The second runs a five-second moving stripe at a target
-of 60 fps. Inspect both peers' reports. A passing test requires media delivery.
+of 60 fps and then targets 120 fps for each available codec. Inspect both peers' reports. A passing test requires media delivery.
 Always check resolutions, encoded and decoded counts, final fps, drops,
 implementation names and power efficiency before drawing performance conclusions.
 The synthetic source uses eight reusable frames and compresses unusually well.

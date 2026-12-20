@@ -32,7 +32,7 @@ pnpm test:e2e
 pnpm package
 ```
 
-Launch `target\release\talkin.exe` on Windows. Use the same protocol 2 build on the Mac. Approve the LAN on both machines. Open Settings → Diagnostics to save a report before quitting. Follow the [hardware trial](../testing/hardware-trial.md).
+Launch `target\release\talkin.exe` on Windows. Use the same protocol 3 build on the Mac. Approve the LAN on both machines. Open Settings → Diagnostics to save a report before quitting. Follow the [hardware trial](../testing/hardware-trial.md).
 
 ## Prepare the PC
 

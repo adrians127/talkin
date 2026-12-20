@@ -1,10 +1,10 @@
 # Automatic room hardware validation
 
-The user confirmed the earlier Windows–Mac trial. The following checks apply separately to protocol 2. Keep reports, screenshots and recordings local. Use non-sensitive test material.
+The user confirmed the earlier Windows–Mac trial. The following checks apply separately to protocol 3. Keep reports, screenshots and recordings local. Use non-sensitive test material.
 
 ## Validation status
 
-Apple Silicon development checks include native network identity lookup, synthetic WebRTC loopback with selected local ICE address checks, the 1440p60 input probe and a seven-participant single-process mesh. The browser suite uses mocked IPC. These tests do not establish desktop capture performance, hardware acceleration, real speaker output, actual delivered frame rate or acoustic delay.
+Apple Silicon development checks include native network identity lookup, synthetic WebRTC loopback with selected local ICE address checks, the 1440p60 and per-codec 1440p120 input probes and a seven-participant single-process mesh. The browser suite uses mocked IPC. These tests do not establish desktop capture performance, hardware acceleration, real speaker output, actual delivered frame rate or acoustic delay.
 
 Still untested for this version are Windows 11 x64 compilation and runtime, physical Windows–Mac calls, real display and audio devices, actual multicast and broadcast across Wi-Fi and Ethernet, mixed DPI, multiple displays, VPN routing, permission changes, native window and tray interaction, login, lock, sleep, cable loss and load recovery. No cross-machine startup, median or P95 audio latency, or physical group performance measurements are available.
 
@@ -52,4 +52,4 @@ Check legibility, cursor visibility, aspect ratio after resizing, stops and rest
 | Mac | 1080p60 | | | | | | |
 | Mac | 1440p60 | | | | | | |
 
-Record H.264, VP9 and AV1 as observed, unsupported or untested on each device. Only the negotiated codec is tested by a call. Investigate a native encoder bridge if Windows falls back to software. Under sustained load check the sequence of 60, 30 and 15 fps followed by reduced resolution, then verify gradual recovery.
+Repeat at 120 Hz where supported. Test each available codec including manual H.265. Record target and received dimensions, FPS, encoded and decoded counts, dropped frames, mean and interval encode time, bitrate and actual encoder. Mark unavailable combinations explicitly. Keep one viewer at 1080p60 with a fixed codec and vary the other viewer across both [Auto ladders](../adr/viewer-video.md). Isolate congestion to one viewer, check three-sample reduction and twelve-sample recovery, then stress encoding separately. Confirm audio continues, failed switches restore the last selection, fullscreen selectors stay visible during keyboard use, and restarting resets both selectors. Verify a 1080p60 source stays within its native limits at 1440p120.
