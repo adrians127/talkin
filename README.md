@@ -56,3 +56,11 @@ The user confirmed acceptance of the earlier Windows–Mac prototype. The automa
 - [M1 and RTX 5080 measurements](docs/testing/rtc-loopback.md)
 - [Windows build and transfer](docs/development/windows.md)
 - [Two-machine acceptance procedure](docs/testing/hardware-trial.md)
+
+## Publish a release
+
+In **Actions → Release → Run workflow**, select **main** and choose the increment.
+Starting from `v0.1.0`, **patch** gives `v0.1.1`, **minor** gives `v0.2.0` and **major** gives `v1.0.0`.
+The workflow requires a newer commit than the latest stable release.
+
+After both builds pass verification, GitHub publishes `talkin-macos-arm64.zip` and `talkin-win-x64.zip` with a changelog generated from merged pull requests since the previous release. The tag points to the selected commit. Release versions are applied in CI only. To reproduce a tagged build locally, check out the tag in a clean worktree, install dependencies, run `node tools/release.mjs stamp vX.Y.Z` with that tag, then run `pnpm package`.

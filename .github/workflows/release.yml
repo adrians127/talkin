@@ -1,0 +1,129 @@
+name: Release
+run-name: Release ${{ inputs.bump }} from ${{ github.ref_name }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: Version increment
+        type: choice
+        required: true
+        default: patch
+        options: [patch, minor, major]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: talkin-release
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    outputs:
+      previous: ${{ steps.version.outputs.previous }}
+      tag: ${{ steps.version.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUMP: ${{ inputs.bump }}
+        run: |
+          test "$GITHUB_REF" = refs/heads/main
+          previous=$(gh release view --json tagName --jq .tagName)
+          tag=$(node tools/release.mjs next "$previous" "$BUMP")
+          git merge-base --is-ancestor "refs/tags/$previous" HEAD
+          test "$(git rev-parse "refs/tags/$previous^{commit}")" != "$GITHUB_SHA"
+          if git show-ref --verify --quiet "refs/tags/$tag"; then
+            echo "::error::Tag $tag already exists"
+            exit 1
+          fi
+          echo "previous=$previous" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "Building $previous → $tag at $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
+
+  package:
+    needs: plan
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            asset: talkin-macos-arm64
+          - os: windows-2022
+            asset: talkin-win-x64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    env:
+      TAG: ${{ needs.plan.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - run: npm install --global pnpm@10.33.4
+      - run: pnpm install --frozen-lockfile
+      - run: node --test tools/release.test.mjs
+      - run: node tools/release.mjs stamp "${{ needs.plan.outputs.tag }}"
+      - run: cargo metadata --locked --no-deps --format-version 1
+      - run: pnpm package
+      - name: Archive and verify macOS app
+        if: runner.os == 'macOS'
+        run: |
+          cd target/release/bundle
+          ditto -c -k --keepParent macos/talkin.app talkin-macos-arm64.zip
+          ditto -x -k talkin-macos-arm64.zip verified
+          node "$GITHUB_WORKSPACE/tools/verify-macos.mjs" verified/talkin.app
+          test "$(plutil -extract CFBundleShortVersionString raw verified/talkin.app/Contents/Info.plist)" = "${TAG#v}"
+      - name: Verify Windows ZIP and version
+        if: runner.os == 'Windows'
+        run: |
+          Expand-Archive target/release/bundle/talkin-win-x64.zip -DestinationPath verified
+          if ((Get-FileHash verified/talkin.exe).Hash -ne (Get-FileHash target/release/talkin.exe).Hash) {
+            throw 'Archived executable differs from the release build'
+          }
+          if ((Get-Item verified/talkin.exe).VersionInfo.ProductVersion -ne $env:TAG.Substring(1)) {
+            throw 'Unexpected Windows product version'
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.asset }}
+          path: target/release/bundle/${{ matrix.asset }}.zip
+          if-no-files-found: error
+          overwrite: true
+
+  publish:
+    needs: [plan, package]
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: talkin-*
+          merge-multiple: true
+          path: dist
+      - name: Publish both archives with the changelog
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.plan.outputs.tag }}
+          PREVIOUS: ${{ needs.plan.outputs.previous }}
+        run: |
+          test "$(gh release view --json tagName --jq .tagName)" = "$PREVIOUS"
+          test -s dist/talkin-macos-arm64.zip
+          test -s dist/talkin-win-x64.zip
+          gh release create "$TAG" --target "$GITHUB_SHA" --title "Talkin ${TAG#v}" \
+            --generate-notes --notes-start-tag "$PREVIOUS" \
+            dist/talkin-macos-arm64.zip dist/talkin-win-x64.zip

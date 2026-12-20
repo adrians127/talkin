@@ -12,7 +12,7 @@
     "lint": "eslint apps/desktop/src tests/e2e && cargo clippy --workspace --all-targets -- -D warnings",
     "format": "prettier --write . && cargo fmt --all",
     "format:check": "prettier --check . && cargo fmt --all -- --check",
-    "test": "pnpm desktop test && cargo test --workspace --lib --bins",
+    "test": "node --test tools/release.test.mjs && pnpm desktop test && cargo test --workspace --lib --bins",
     "test:integration": "cargo test --workspace --tests",
     "test:e2e": "playwright test",
     "bench:audio": "cargo run -p media-bench -- audio",
