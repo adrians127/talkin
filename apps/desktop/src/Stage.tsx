@@ -4,6 +4,7 @@ import { Maximize, Minimize, MicOff } from "lucide-react";
 import { Mute, hasPeer } from "./Call";
 import type { Props } from "./session";
 
+import { OutgoingStats, VideoControls } from "./VideoControls";
 function Signal() {
   return (
     <svg className="signal" viewBox="0 0 536 206" aria-hidden="true">
@@ -45,21 +46,9 @@ function Signal() {
   );
 }
 
-function RemoteVideo(props: Props) {
-  const { session, run, t } = props;
+function useViewport() {
   const area = useRef<HTMLDivElement>(null);
-  const [full, setFull] = useState(false);
-  const [panel, setPanel] = useState(true);
   const [failed, setFailed] = useState(false);
-  const presenter = session.participants.find(
-    (p) => p.id === session.presenter,
-  );
-  function toggle() {
-    void run(async () => {
-      await invoke("fullscreen", { enabled: !full });
-      setFull(!full);
-    });
-  }
   useLayoutEffect(() => {
     const element = area.current!;
     function position() {
@@ -78,15 +67,59 @@ function RemoteVideo(props: Props) {
       );
     };
   }, []);
+  return { area, failed, setFailed };
+}
+
+function LocalPreview({ session, t }: Props) {
+  const { area, failed } = useViewport();
+  return (
+    <main>
+      <div ref={area} className="video" aria-label={t.preview} />
+      <div className="preview-status">
+        <strong>{t.sharing}</strong>
+        {session.muted && <MicOff size={16} aria-label={t.muted} />}
+        {session.source && (
+          <div>
+            {t.source} · {session.source.join("×")}
+          </div>
+        )}
+        <OutgoingStats session={session} t={t} />
+        {!hasPeer(session) && <span>{t.waitingShare}</span>}
+        {failed && <span role="alert">{t.failure}</span>}
+      </div>
+    </main>
+  );
+}
+
+function RemoteVideo(props: Props) {
+  const { session, run, t } = props;
+  const { area, failed, setFailed } = useViewport();
+  const [full, setFull] = useState(false);
+  const [panel, setPanel] = useState(true);
+
+  const presenter = session.participants.find(
+    (p) => p.id === session.presenter,
+  );
+  function toggle() {
+    void run(async () => {
+      await invoke("fullscreen", { enabled: !full });
+      setFull(!full);
+    });
+  }
   useEffect(() => {
     if (!full) return;
     let timer: number;
     function move() {
       setPanel(true);
       window.clearTimeout(timer);
-      timer = window.setTimeout(() => setPanel(false), 3000);
+      timer = window.setTimeout(
+        () => setPanel(!!document.querySelector(".controls select:focus")),
+        3000,
+      );
     }
     function escape(event: KeyboardEvent) {
+      move();
+      if (event.target instanceof HTMLSelectElement) return;
       if (event.key === "Escape")
         void invoke("fullscreen", { enabled: false })
           .then(() => setFull(false))
@@ -109,15 +142,17 @@ function RemoteVideo(props: Props) {
     window.addEventListener("resize", resize);
     window.addEventListener("mousemove", move);
     window.addEventListener("keydown", escape);
+    window.addEventListener("focusout", move);
     return () => {
       window.clearTimeout(timer);
       window.clearTimeout(sync);
       window.removeEventListener("resize", resize);
       window.removeEventListener("mousemove", move);
       window.removeEventListener("keydown", escape);
+      window.removeEventListener("focusout", move);
       void invoke("fullscreen", { enabled: false }).catch(() => {});
     };
-  }, [full]);
+  }, [full, setFailed]);
   return (
     <main className={full ? "full" : ""}>
       <div
@@ -126,16 +161,16 @@ function RemoteVideo(props: Props) {
         aria-label={t.video}
         onDoubleClick={toggle}
       />
-      {(!full || panel) && (
-        <div className="controls">
-          <bdi>{presenter?.name}</bdi>
-          {failed && <span role="alert">{t.failure}</span>}
-          {full && <Mute {...props} />}
-          <button onClick={toggle} aria-label={full ? t.exitFull : t.full}>
-            {full ? <Minimize /> : <Maximize />}
-          </button>
-        </div>
-      )}
+
+      <div className="controls" hidden={full && !panel}>
+        <bdi>{presenter?.name}</bdi>
+        <VideoControls {...props} />
+        {failed && <span role="alert">{t.failure}</span>}
+        {full && <Mute {...props} />}
+        <button onClick={toggle} aria-label={full ? t.exitFull : t.full}>
+          {full ? <Minimize /> : <Maximize />}
+        </button>
+      </div>
     </main>
   );
 }
@@ -143,6 +178,7 @@ function RemoteVideo(props: Props) {
 export default function Stage(props: Props) {
   const { session, t } = props;
   if (session.receiving) return <RemoteVideo {...props} />;
+  if (session.sharing) return <LocalPreview {...props} />;
   const connected = hasPeer(session);
   return (
     <main>
@@ -160,18 +196,12 @@ export default function Stage(props: Props) {
           <h2>
             {session.preparing
               ? t.startingShare
-              : session.sharing
-                ? t.sharing
-                : connected
-                  ? t.voice
-                  : t.alone}
+              : connected
+                ? t.voice
+                : t.alone}
           </h2>
           {!connected && (
-            <p>
-              {session.sharing || session.preparing
-                ? t.waitingShare
-                : t.waiting}
-            </p>
+            <p>{session.preparing ? t.waitingShare : t.waiting}</p>
           )}
         </div>
       </div>

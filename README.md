@@ -6,13 +6,19 @@ Open talkin on computers on the same trusted private IPv4 LAN to join one shared
 
 ## Start a call
 
-1. Run the same protocol 2 build on every computer. The old Host/Join prototype is incompatible. Approve the network, selecting the physical adapter if necessary. Declining quits. A reliably identified LAN is remembered locally. Otherwise expect another prompt next time.
+1. Run the same protocol 3 build on every computer. The old Host/Join prototype is incompatible. Approve the network, selecting the physical adapter if necessary. Declining quits. A reliably identified LAN is remembered locally. Otherwise expect another prompt next time.
 2. Allow local network access. The room starts with the microphone idle. You can mute before anyone arrives. When someone joins, allow microphone access to speak. Without access you can listen and watch, then retry.
 3. Choose **Share screen** to present, even before anyone joins. New arrivals see your screen automatically. Sharing stops when the last viewer leaves. If necessary choose a monitor and grant screen recording access. One person presents at a time. Double-click the image or use the fullscreen button to expand it. Move the pointer to reveal controls and press Escape to return.
 4. Closing the window keeps the call active. Use the menu bar or tray to restore the window, control the microphone, stop sharing or quit. **Leave call** quits the app. A lock, sleep or lost network ends the session. Rejoining does not restart sharing.
 5. In **Settings**, change your nickname, language, sounds or login startup. **Forget network** leaves the room and removes consent. **Diagnostics** shows live statistics and saves a local JSON report in Downloads. The last 900 samples exclude recordings, images, names and addresses.
 
 If other users are missing, check both builds, subnet, Wi-Fi client isolation and firewall rules. Allow TCP and UDP port 47321 and dynamic WebRTC UDP on the trusted LAN only. Discovery uses 239.255.47.21 with TTL 1 and subnet broadcast. Never forward these ports to the internet.
+
+## Watching a screen
+
+Choose video quality and codec independently below the video, including in fullscreen. Each viewer starts with Auto readability and Auto codec on every new share. Readability prioritizes text detail and motion prioritizes frame rate. Auto codec tries AV1, VP9 and H.264 in order. H.265 is manual when both peers support it. Disabled choices indicate missing WebRTC support.
+
+The numbers beside the controls come from the receiver. Fixed profiles cap resolution and FPS without enlarging the source or adding frames. A slower source, busy encoder or poor network can reduce delivered FPS. A 1440p120 target depends on hardware and source content. See the [adaptation rules](docs/adr/viewer-video.md).
 
 ## Build from the repository root
 
@@ -39,6 +45,10 @@ The native tests use local sockets and need an active private IPv4 LAN. They gen
 | pnpm bench:video        | Probe OS codecs and run the synthetic 1440p test                                                                         |
 
 The macOS build has an ad hoc signature and no notarization. A different Mac may warn or block it. Build locally on that Mac if needed.
+
+### macOS screen sharing
+
+Quit the old process from the menu bar and launch the new app after rebuilding. An ad hoc build can lose access even when the Screen & System Audio Recording toggle is on. If macOS does not recognize the current build’s grant, choose the display in the system picker when you click **Share screen**. Cancel to stay in the call without sharing.
 
 ### macOS microphone troubleshooting
 

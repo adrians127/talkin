@@ -335,6 +335,48 @@ main {
 .badges span:has(.lucide-mic-off) {
   color: var(--red);
 }
+.preview-status {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  padding: 12px 16px;
+  background: #15181f;
+  color: var(--muted);
+  font-size: 13px;
+}
+.outgoing {
+  flex: 1 1 100%;
+  min-width: 0;
+  max-height: 20vh;
+  overflow: auto;
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+.outgoing > div {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 0 12px;
+  padding: 5px 0;
+  border-top: 1px solid var(--line);
+}
+.outgoing dt {
+  flex: 1 1 6rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: #f0f3f8;
+}
+.outgoing dd {
+  margin: 0;
+}
+.preview-status strong {
+  color: var(--mint);
+}
+.preview-status span {
+  flex: 1 1 260px;
+}
 .video {
   background: black;
 }
@@ -514,4 +556,31 @@ main.full {
 .controls button {
   width: auto;
   flex: none;
+}
+.controls[hidden] {
+  display: none;
+}
+.controls {
+  flex-wrap: wrap;
+  font-size: 13px;
+  gap: 8px;
+}
+.controls select {
+  width: auto;
+  max-width: min(100%, 14rem);
+  font-size: 13px;
+  padding: 6px 8px;
+}
+.controls select + select {
+  width: 6rem;
+}
+.controls bdi {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.receiver {
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
 }

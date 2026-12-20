@@ -265,10 +265,10 @@ mod tests {
         Ok(())
     }
     #[test]
-    fn v2_only_and_no_self() {
+    fn v3_only_and_no_self() {
         let id = Uuid::new_v4();
         let mut b = Beacon {
-            talkin: 2,
+            talkin: 3,
             id,
             port: PORT,
             first: true,
@@ -277,7 +277,7 @@ mod tests {
         let bytes = serde_json::to_vec(&b).unwrap();
         assert!(Beacon::parse(&bytes, id).is_none());
         assert_eq!(Beacon::parse(&bytes, other).unwrap().id, id);
-        b.talkin = 1;
+        b.talkin = 2;
         assert!(Beacon::parse(&serde_json::to_vec(&b).unwrap(), other).is_none());
     }
     #[test]

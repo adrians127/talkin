@@ -1,5 +1,7 @@
+mod playback;
 use super::*;
 use anyhow::bail;
+use playback::{Command, Playback};
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, HashSet},
@@ -17,11 +19,14 @@ use tokio::{
 struct Remote {
     person: Participant,
     report: Value,
+    outgoing: Option<(Uuid, OutgoingVideo)>,
+    playback: Option<VideoPlaybackState>,
     local_voice: bool,
 }
 
 struct Connection {
     remote: watch::Receiver<Remote>,
+    commands: mpsc::Sender<Command>,
     tx: mpsc::Sender<Signal>,
     visible: Arc<AtomicBool>,
     peer: Arc<Peer>,
@@ -34,7 +39,7 @@ impl Connection {
         other: Uuid,
         draw: Render,
         state: &Snapshot,
-        quality: u8,
+        commands: mpsc::Sender<Command>,
     ) -> Result<(Self, watch::Sender<Remote>)> {
         let visible = Arc::new(AtomicBool::new(false));
         let gate = visible.clone();
@@ -53,14 +58,11 @@ impl Connection {
             ..Default::default()
         });
         link.tx.try_send(profile(state))?;
-        if state.sharing {
-            peer.sharing(true);
-            peer.quality(quality)?;
-            link.tx.try_send(Signal::Sharing(true))?;
-        }
+        link.tx.try_send(Signal::Capabilities(peer.available()))?;
         Ok((
             Self {
                 remote,
+                commands,
                 visible,
                 peer,
                 tx: link.tx.clone(),
@@ -77,6 +79,43 @@ impl Drop for Connection {
     }
 }
 
+// WebRTC keeps the previous encode counters across shares on the same connection.
+// Establish a baseline before enabling the encoder for each new share.
+#[derive(Default)]
+struct SenderStats {
+    stream: Option<Uuid>,
+    baseline: Option<u64>,
+    started: bool,
+}
+
+impl SenderStats {
+    fn sample(&mut self, report: &Value) -> Option<(Uuid, OutgoingVideo)> {
+        let stream = self.stream?;
+        let video = &report["videoOut"];
+        let count = video["encoded"].as_u64().unwrap_or_default();
+        let baseline = self.baseline.get_or_insert(count);
+        if count < *baseline {
+            *baseline = 0;
+        }
+        self.started |= count > *baseline;
+        let width = u32::try_from(video["width"].as_u64()?).ok()?;
+        let height = u32::try_from(video["height"].as_u64()?).ok()?;
+        if !self.started || count == 0 || width == 0 || height == 0 {
+            return None;
+        }
+        Some((
+            stream,
+            OutgoingVideo {
+                width,
+                height,
+                fps: video["fps"].as_f64(),
+                codec: video["codec"].as_str().and_then(VideoCodec::from_mime),
+                bps: video["bitrateBps"].as_f64(),
+            },
+        ))
+    }
+}
+
 // A slow SDP operation or stats request can only stall its own peer.
 async fn drive(
     local: std::net::Ipv4Addr,
@@ -84,12 +123,15 @@ async fn drive(
     peer: Arc<Peer>,
     offer: bool,
     remote: watch::Sender<Remote>,
+    mut commands: mpsc::Receiver<Command>,
 ) -> Result<()> {
     let limit = Duration::from_secs(12);
     let began = Instant::now();
     if offer {
         timeout(limit, peer.offer()).await??;
     }
+    let mut video = Playback::new(&peer, &link.tx, offer);
+    let mut sender = SenderStats::default();
     let mut negotiated = false;
     let mut tick = interval(Duration::from_millis(250));
     tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
@@ -97,21 +139,37 @@ async fn drive(
     let mut own = None;
     loop {
         tokio::select! {
+            command = commands.recv() => {
+                let command = command.context("closed")?;
+                if let Command::Share(stream) = &command {
+                    sender = SenderStats { stream: *stream, ..Default::default() };
+                }
+                video.command(command)?;
+                remote.send_modify(|r| r.playback = video.snapshot());
+            },
             frame = link.rx.recv() => match frame.context("closed")? {
                 Signal::Bye => return Ok(()),
                 Signal::Profile {name,muted} => remote.send_modify(|r| {
                     r.person.name = name;
                     r.person.muted = muted;
                 }),
-                Signal::Sharing(active) => remote.send_modify(|r| r.person.sharing = active),
                 message => {
                     match &message {
-                        Signal::Offer(_) if !offer && !negotiated => negotiated = true,
-                        Signal::Answer(_) if offer && !negotiated => negotiated = true,
-                        Signal::Ice{..} if negotiated => {},
-                        _ => bail!("sequence"),
+                        Signal::Offer(_) if !offer && !negotiated => {
+                            timeout(limit, peer.signal(message)).await??;
+                            negotiated = true;
+                        }
+                        Signal::Answer(_) if offer && !negotiated => {
+                            timeout(limit, peer.signal(message)).await??;
+                            negotiated = true;
+                        }
+                        Signal::Ice{..} if negotiated => timeout(limit, peer.signal(message)).await??,
+                        _ => timeout(limit, video.signal(message, negotiated)).await??,
                     }
-                    timeout(limit,peer.signal(message)).await??;
+                    remote.send_modify(|r| {
+                        r.playback = video.snapshot();
+                        r.person.sharing = r.playback.is_some();
+                    });
                 }
             },
             _ = tick.tick() => {
@@ -120,14 +178,18 @@ async fn drive(
                     "connected" => {},
                     _ => bail!("disconnected"),
                 }
-                let report = timeout(Duration::from_secs(2),peer.verified_stats(local,link.remote)).await??;
+                let mut report = timeout(Duration::from_secs(2),peer.verified_stats(local,link.remote)).await??;
                 if !remote.borrow().person.connected {
                     peer.transmit(true)?;
                 }
+                let outgoing = sender.sample(&report);
+                timeout(limit, video.tick(&mut report)).await??;
                 remote.send_modify(|r| {
+                    r.playback = video.snapshot();
                     r.person.connected = true;
                     r.person.speaking = !r.person.muted && speaking(&mut voice,&report["audioIn"]["level"]);
                     r.local_voice = speaking(&mut own,&report["inputLevel"]);
+                    r.outgoing = outgoing;
                     r.report = report;
                 });
             }
@@ -140,37 +202,6 @@ fn speaking(last: &mut Option<Instant>, level: &Value) -> bool {
         *last = Some(Instant::now());
     }
     last.is_some_and(|t| t.elapsed() < Duration::from_millis(600))
-}
-
-#[derive(Default)]
-struct Quality {
-    level: u8,
-    streak: i8,
-}
-impl Quality {
-    fn sample(&mut self, overloaded: bool) -> bool {
-        self.streak = if overloaded {
-            self.streak.max(0) + 1
-        } else {
-            self.streak.min(0) - 1
-        };
-        let previous = self.level;
-        if self.streak >= 3 {
-            self.level = (self.level + 1).min(3);
-            self.streak = 0
-        }
-        if self.streak <= -12 {
-            self.level = self.level.saturating_sub(1);
-            self.streak = 0
-        }
-        previous != self.level
-    }
-}
-fn overloaded(report: &Value) -> bool {
-    let high = |v: &Value, max: f64| v.as_f64().is_some_and(|v| v > max);
-    high(&report["audioIn"]["jitterMs"], 20.)
-        || high(&report["rttMs"], 80.)
-        || high(&report["videoOut"]["encodeMs"], 16.)
 }
 
 fn summary(stats: &Value) -> String {
@@ -263,10 +294,12 @@ pub(super) async fn run(
     let mut capture: Option<Capture> = None;
     let mut starting = None;
     let began = Instant::now();
+    let mut preview = interval(Duration::from_secs_f64(1. / 30.));
+    preview.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut tick = interval(Duration::from_millis(100));
     tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut stats = Instant::now();
-    let mut quality = Quality::default();
+    let mut stream = None;
     let mut listeners = 0;
     loop {
         let old = profile(&state);
@@ -279,14 +312,18 @@ pub(super) async fn run(
                     updates.send_replace(state.clone());
                     continue;
                 };
+                let (video_tx, video_rx) = mpsc::channel(8);
+                if stream.is_some() {
+                    video_tx.try_send(Command::Share(stream))?;
+                }
                 let Ok((connection,send)) = Connection::open(
-                    engine, &link, other, render.clone(), &state, quality.level
+                    engine, &link, other, render.clone(), &state, video_tx
                 ) else { continue };
                 let peer = connection.peer.clone();
                 peers.insert(other,connection);
                 active.insert(other);
                 workers.spawn(async move {
-                    let _ = drive(local,link,peer,id<other,send).await;
+                    let _ = drive(local,link,peer,id<other,send,video_rx).await;
                     other
                 });
                 state.error = None;
@@ -297,6 +334,13 @@ pub(super) async fn run(
                 peers.remove(&other);
             }
             command = commands.recv() => match command.context("closed")? {
+                Control::Video(stream, prefs) => {
+                    if let Some(c) = peers.values().find(|c| c.visible.load(Ordering::Acquire)) {
+                        if c.commands.try_send(Command::Select(stream, prefs)).is_err() {
+                            state.error = Some("quality".into());
+                        }
+                    }
+                },
                 Control::Mute(value) => state.muted = value,
                 Control::Rename(name) => state.participants[0].name = name,
                 Control::Retry => if state.microphone == Microphone::Unavailable {
@@ -331,10 +375,17 @@ pub(super) async fn run(
             result = async { starting.as_mut().unwrap().await }, if starting.is_some() => {
                 starting = None;
                 match result {
-                    Ok(stream) => capture = Some(stream),
+                    Ok(stream) => capture = stream,
                     Err(_) => state.error = Some("capture".into()),
                 }
             },
+            _ = preview.tick(), if capture.is_some() => {
+                if let Some(frame) = capture.as_ref().and_then(Capture::take_preview) {
+                    state.source = Some((frame.buffer.width(), frame.buffer.height()));
+                    render(frame);
+                }
+                continue;
+            }
             _ = tick.tick() => {}
         }
 
@@ -381,16 +432,18 @@ pub(super) async fn run(
             broadcast(&peers, profile(&state));
         }
         if was_sharing != state.sharing {
-            quality = Quality::default();
+            state.source = None;
+            stream = state.sharing.then(Uuid::new_v4);
             for c in peers.values() {
-                c.peer.sharing(state.sharing);
-                if state.sharing {
-                    let _ = c.peer.quality(0);
+                if !state.sharing {
+                    c.peer.sharing(false);
+                }
+                if c.commands.try_send(Command::Share(stream)).is_err() {
+                    c.peer.close();
                 }
             }
-            broadcast(&peers, Signal::Sharing(state.sharing));
         }
-
+        state.playback = presenter.and_then(|id| peers.get(&id)?.remote.borrow().playback.clone());
         state.participants.truncate(1);
         let me = &mut state.participants[0];
         me.muted = state.muted || state.microphone == Microphone::Unavailable;
@@ -402,12 +455,17 @@ pub(super) async fn run(
             stats = Instant::now();
             state.stats.clear();
         }
-        let mut congested = false;
+
         for (&other, c) in &peers {
             c.visible.store(presenter == Some(other), Ordering::Release);
             let remote = c.remote.borrow();
             let mut person = remote.person.clone();
             person.sharing = presenter == Some(other);
+            person.outgoing = remote
+                .outgoing
+                .as_ref()
+                .filter(|(id, _)| Some(*id) == stream && person.connected)
+                .map(|(_, video)| video.clone());
             if person.connected {
                 discovery.connected(c.ip);
             }
@@ -419,14 +477,6 @@ pub(super) async fn run(
                     summary(&remote.report)
                 ));
                 trial.record(began.elapsed(), 10, &state, remote.report.clone());
-                congested |= overloaded(&remote.report);
-            }
-        }
-        if sample && state.sharing && quality.sample(congested) {
-            for c in peers.values() {
-                if c.peer.quality(quality.level).is_err() {
-                    state.error = Some("quality".into());
-                }
             }
         }
         updates.send_replace(state.clone());
@@ -437,26 +487,37 @@ pub(super) async fn run(
 mod tests {
     use super::*;
     #[test]
+    fn sender_stats_require_new_frames_and_use_outbound_measurements() {
+        let id = Uuid::new_v4();
+        let mut stats = SenderStats {
+            stream: Some(id),
+            ..Default::default()
+        };
+        let mut report = serde_json::json!({
+            "videoIn": {"codec":"video/AV1"},
+            "videoOut": {"encoded":12, "width":1920, "height":1080, "fps":59.8,
+                "codec":"video/H264", "bitrateBps":3200000}
+        });
+        assert!(stats.sample(&report).is_none());
+        assert!(stats.sample(&report).is_none());
+        report["videoOut"]["encoded"] = 13.into();
+        let (stream, video) = stats.sample(&report).unwrap();
+        assert_eq!(stream, id);
+        assert_eq!((video.width, video.height), (1920, 1080));
+        assert_eq!(video.fps, Some(59.8));
+        assert_eq!(video.codec, Some(VideoCodec::H264));
+        assert_eq!(video.bps, Some(3200000.));
+        report["videoOut"]["bitrateBps"] = Value::Null;
+        assert!(stats.sample(&report).unwrap().1.bps.is_none());
+        assert!(SenderStats::default().sample(&report).is_none());
+    }
+    #[test]
     fn deterministic_presenter() {
         let a = Uuid::from_u128(1);
         let b = Uuid::from_u128(2);
         assert_eq!(winner(a, true, Some(b)), Some(a));
         assert_eq!(winner(b, true, Some(a)), Some(a));
         assert_eq!(winner(a, false, Some(b)), Some(b));
-    }
-    #[test]
-    fn reduce_fps_before_resolution_and_recover_slowly() {
-        let mut q = Quality::default();
-        for level in 1..=3 {
-            for _ in 0..3 {
-                q.sample(true);
-            }
-            assert_eq!(q.level, level);
-        }
-        for _ in 0..12 {
-            q.sample(false);
-        }
-        assert_eq!(q.level, 2);
     }
     #[test]
     fn missing_metrics_are_unknown() {

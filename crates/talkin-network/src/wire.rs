@@ -18,7 +18,7 @@ struct Hello {
     id: uuid::Uuid,
 }
 
-pub(crate) const VERSION: u16 = 2;
+pub(crate) const VERSION: u16 = 3;
 
 fn invalid(reason: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, reason)
@@ -170,7 +170,7 @@ mod tests {
         let ip = "10.0.0.1".parse().unwrap();
         let signals = [
             Signal::Offer("v=0\r\n".into()),
-            Signal::Sharing(true),
+            Signal::Sharing(Some(uuid::Uuid::new_v4())),
             Signal::Bye,
         ];
         for signal in &signals {

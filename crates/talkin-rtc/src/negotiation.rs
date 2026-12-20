@@ -1,6 +1,30 @@
 use anyhow::{ensure, Context, Result};
-use libwebrtc::{prelude::*, video_codec::VideoCodec};
+use libwebrtc::{prelude::*, video_codec::VideoCodec as NativeCodec};
 
+pub(crate) fn video_codecs(factory: &PeerConnectionFactory) -> Vec<RtpCodecCapability> {
+    let raw = factory.video_encoder_codecs(VideoEncoderBackend::Auto);
+    let dec = factory
+        .get_rtp_receiver_capabilities(MediaType::Video)
+        .codecs;
+    let mut codecs = factory.get_rtp_sender_capabilities(MediaType::Video).codecs;
+    codecs.retain(|c| {
+        let mime = &c.mime_type;
+        mime.eq_ignore_ascii_case("video/rtx")
+            || (dec.iter().any(|d| d.mime_type.eq_ignore_ascii_case(mime))
+                && mime
+                    .split_once('/')
+                    .and_then(|(_, name)| name.parse::<NativeCodec>().ok())
+                    .is_some_and(|codec| raw.contains(&codec))
+                && talkin_network::VideoCodec::from_mime(mime).is_some())
+    });
+    codecs.sort_by_key(|c| {
+        talkin_network::VideoCodec::ALL
+            .iter()
+            .position(|v| Some(*v) == talkin_network::VideoCodec::from_mime(&c.mime_type))
+            .unwrap_or(4)
+    });
+    codecs
+}
 pub(crate) fn configure(
     factory: &PeerConnectionFactory,
     pc: &PeerConnection,
@@ -25,12 +49,10 @@ pub(crate) fn configure(
     let mut params = video.parameters();
     for encoding in &mut params.encodings {
         encoding.max_bitrate = Some(40_000_000);
-        encoding.max_framerate = Some(60.0);
+        encoding.max_framerate = Some(120.0);
     }
     video.set_parameters(params)?;
 
-    let raw = factory.video_encoder_codecs(VideoEncoderBackend::Auto);
-    let hardware = factory.video_encoder_codecs(VideoEncoderBackend::Hardware);
     for transceiver in pc.transceivers() {
         let media = match transceiver.sender().track() {
             Some(MediaStreamTrack::Audio(_)) => MediaType::Audio,
@@ -41,21 +63,7 @@ pub(crate) fn configure(
         if media == MediaType::Audio {
             codecs.retain(|c| c.mime_type.eq_ignore_ascii_case("audio/opus"));
         } else {
-            // Backend advertisements can include software fallbacks.
-            // Prefer H.264 until actual AV1 acceleration is measured.
-            codecs.retain(|c| match c.mime_type.to_ascii_lowercase().as_str() {
-                "video/av1" => hardware.contains(&VideoCodec::AV1),
-                "video/h264" => raw.contains(&VideoCodec::H264),
-                "video/vp9" => raw.contains(&VideoCodec::VP9),
-                "video/rtx" => true,
-                _ => false,
-            });
-            codecs.sort_by_key(|c| match c.mime_type.to_ascii_lowercase().as_str() {
-                "video/av1" => 2,
-                "video/h264" => 0,
-                "video/vp9" => 1,
-                _ => 3,
-            });
+            codecs = video_codecs(factory);
         }
         ensure!(!codecs.is_empty(), "No compatible {media:?} codecs");
         transceiver.set_codec_preferences(codecs)?;
@@ -94,6 +102,31 @@ pub(crate) fn audio_parameters(sdp: &str, ptime: u16) -> Result<String> {
     Ok(result)
 }
 
+pub fn selected(sdp: &str) -> Option<talkin_network::VideoCodec> {
+    let mut lines = sdp.lines();
+    let mut media = lines
+        .find_map(|l| l.strip_prefix("m=video "))?
+        .split_whitespace();
+    if media.next()? == "0" {
+        return None;
+    }
+    let prefix = format!("a=rtpmap:{} ", media.nth(1)?);
+    let name = lines
+        .take_while(|l| !l.starts_with("m="))
+        .find_map(|l| l.strip_prefix(&prefix))?;
+    talkin_network::VideoCodec::from_mime(name.split('/').next()?)
+}
+#[test]
+fn negotiated_video_follows_answer_payload_order() {
+    assert_eq!(
+        selected("m=video 9 RTP/SAVPF 98 99\na=rtpmap:99 H264/90000\na=rtpmap:98 VP9/90000"),
+        Some(talkin_network::VideoCodec::Vp9)
+    );
+    assert_eq!(
+        selected("m=video 0 RTP/SAVPF 98\na=rtpmap:98 VP9/90000"),
+        None
+    );
+}
 #[cfg(test)]
 mod tests {
     use super::*;

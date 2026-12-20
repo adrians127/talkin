@@ -1,9 +1,9 @@
-//! Native capture is thread-affine. Only decoded frames cross into the UI thread.
-use anyhow::{bail, ensure, Result};
-use libwebrtc::{
-    video_frame::{BoxVideoFrame, VideoFormatType, VideoFrame, VideoRotation},
-    video_source::native::NativeVideoSource,
+//! Native capture is thread-affine. Only owned frames cross into the UI thread.
+use anyhow::{ensure, Result};
+use libwebrtc::video_frame::{
+    BoxVideoFrame, VideoBuffer, VideoFormatType, VideoFrame, VideoRotation,
 };
+use std::sync::{Arc, Mutex};
 use std::{ffi::c_void, ptr, thread, time::Duration};
 use tokio::sync::oneshot;
 
@@ -11,6 +11,16 @@ extern "C" {
     fn tk_microphone() -> bool;
     fn tk_codecs() -> u32;
     fn tk_displays(ids: *mut u64, cap: u32) -> u32;
+    #[cfg(target_os = "macos")]
+    fn tk_screen_access() -> bool;
+    #[cfg(target_os = "macos")]
+    fn tk_start(
+        id: u64,
+        stopped: extern "C" fn(*mut c_void) -> bool,
+        context: *mut c_void,
+        cancelled: *mut bool,
+    ) -> *mut c_void;
+    #[cfg(windows)]
     fn tk_start(id: u64) -> *mut c_void;
     fn tk_stop(handle: *mut c_void);
     #[cfg(target_os = "macos")]
@@ -55,7 +65,50 @@ pub fn capabilities() -> Vec<String> {
         .collect()
 }
 
+#[cfg(target_os = "macos")]
+extern "C" fn stopped(context: *mut c_void) -> bool {
+    // SAFETY: tk_start calls only on the owning worker, before returning.
+    let cancel = unsafe { &mut *context.cast::<oneshot::Receiver<()>>() };
+    !matches!(cancel.try_recv(), Err(oneshot::error::TryRecvError::Empty))
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn closing_the_session_cancels_the_native_picker() {
+    let (stop, mut receiver) = oneshot::channel::<()>();
+    let context = ptr::from_mut(&mut receiver).cast();
+    assert!(!stopped(context));
+    drop(stop);
+    assert!(stopped(context));
+}
+
+#[cfg(target_os = "macos")]
+fn display_choices(granted: bool, physical: impl FnOnce() -> Vec<u64>) -> Vec<u64> {
+    if granted {
+        physical()
+    } else {
+        vec![0]
+    } // A single virtual choice opens the system picker.
+}
+#[cfg(target_os = "macos")]
+#[test]
+fn stale_grant_uses_picker_instead_of_direct_display_ids() {
+    assert_eq!(
+        display_choices(false, || panic!("must not enumerate")),
+        vec![0]
+    );
+    assert_eq!(display_choices(true, || vec![3, 4]), vec![3, 4]);
+}
+
 pub fn displays() -> Vec<u64> {
+    #[cfg(target_os = "macos")]
+    // SAFETY: preflight only queries the current process grant.
+    return display_choices(unsafe { tk_screen_access() }, physical_displays);
+    #[cfg(windows)]
+    physical_displays()
+}
+
+fn physical_displays() -> Vec<u64> {
     let mut ids = [0; 32];
     // SAFETY: both implementations bound their writes to cap and retain no pointer.
     let n = unsafe { tk_displays(ids.as_mut_ptr(), ids.len() as u32) };
@@ -70,9 +123,43 @@ impl Drop for Stream {
     }
 }
 
+// Per-capture slot. The room can sample at a lower rate without backpressure
+// or letting a stopped worker publish frames to the next presenter.
+#[derive(Clone, Default)]
+struct Preview(Arc<Mutex<Option<BoxVideoFrame>>>);
+
+impl Preview {
+    fn publish<T: VideoBuffer + AsRef<dyn VideoBuffer> + 'static>(
+        &self,
+        source: &talkin_rtc::Fanout,
+        buffer: T,
+    ) {
+        let frame = VideoFrame::new(VideoRotation::VideoRotation0, buffer);
+        source.capture_frame(&frame);
+        let owned: BoxVideoFrame = VideoFrame::new(frame.rotation, Box::new(frame.buffer));
+        *self.0.lock().unwrap() = Some(owned);
+    }
+
+    fn take(&self) -> Option<BoxVideoFrame> {
+        self.0.lock().unwrap().take()
+    }
+}
+
+#[test]
+fn preview_keeps_only_the_latest_frame_without_viewers() {
+    use libwebrtc::video_frame::I420Buffer;
+    let source = talkin_rtc::Fanout::default();
+    let preview = Preview::default();
+    let worker = preview.clone();
+    worker.publish(&source, I420Buffer::new(16, 16));
+    worker.publish(&source, I420Buffer::new(32, 16));
+    assert_eq!(preview.take().unwrap().buffer.width(), 32);
+    assert!(preview.take().is_none());
+}
+
 impl Stream {
     #[cfg(target_os = "macos")]
-    fn poll(&self, source: &NativeVideoSource) -> Result<bool> {
+    fn poll(&self, source: &talkin_rtc::Fanout, preview: &Preview) -> Result<bool> {
         let mut cv = ptr::null_mut();
         // SAFETY: tk_poll transfers a retained CVPixelBuffer on success.
         let result = unsafe { tk_poll(self.0, &mut cv) };
@@ -83,12 +170,12 @@ impl Stream {
         // SAFETY: webrtc-sys 0.4.1 consumes the transferred +1 reference.
         let image =
             unsafe { libwebrtc::video_frame::native::NativeBuffer::from_cv_pixel_buffer(cv) };
-        source.capture_frame(&VideoFrame::new(VideoRotation::VideoRotation0, image));
+        preview.publish(source, image);
         Ok(true)
     }
 
     #[cfg(windows)]
-    fn poll(&self, source: &NativeVideoSource) -> Result<bool> {
+    fn poll(&self, source: &talkin_rtc::Fanout, preview: &Preview) -> Result<bool> {
         use libwebrtc::{native::yuv_helper::argb_to_i420, video_frame::I420Buffer};
         let (mut data, mut w, mut h, mut pitch) = (ptr::null(), 0, 0, 0);
         // SAFETY: valid out parameters, handle remains owned by this thread.
@@ -114,51 +201,87 @@ impl Stream {
                 (h as f64 * ratio) as i32 & !1,
             );
         }
-        source.capture_frame(&VideoFrame::new(VideoRotation::VideoRotation0, buffer));
+        preview.publish(source, buffer);
         Ok(true)
     }
 }
 
 /// Dropping this sender also cancels a start in progress.
 pub struct Capture {
+    preview: Preview,
     _stop: oneshot::Sender<()>,
 }
 impl Capture {
+    pub fn take_preview(&self) -> Option<BoxVideoFrame> {
+        self.preview.take()
+    }
+
     pub fn running(&self) -> bool {
         !self._stop.is_closed()
     }
-    pub async fn start(id: u64, source: NativeVideoSource) -> Result<Self> {
-        ensure!(displays().contains(&id), "Display is no longer available");
+    pub async fn start(id: u64, source: talkin_rtc::Fanout) -> Result<Option<Self>> {
+        ensure!(
+            (cfg!(target_os = "macos") && id == 0) || physical_displays().contains(&id),
+            "Display is no longer available"
+        );
         let epoch = generation();
+        let preview = Preview::default();
+        let output = preview.clone();
         let (stop, mut cancel) = oneshot::channel();
         let (ready, wait) = oneshot::channel();
         thread::Builder::new()
             .name("screen-capture".into())
             .spawn(move || {
-                // SAFETY: tk_start checks the monitor ID. The handle never leaves this worker.
+                #[cfg(target_os = "macos")]
+                let handle = {
+                    let mut cancelled = false;
+                    // SAFETY: pointers remain valid for the synchronous call. The native
+                    // picker never captures them in an escaping callback.
+                    let handle = unsafe {
+                        tk_start(
+                            id,
+                            stopped,
+                            ptr::from_mut(&mut cancel).cast(),
+                            &mut cancelled,
+                        )
+                    };
+                    if cancelled {
+                        let _ = ready.send(false);
+                        return;
+                    }
+                    handle
+                };
+                #[cfg(windows)]
+                // SAFETY: the display ID was validated and the handle stays on this worker.
                 let handle = unsafe { tk_start(id) };
                 if handle.is_null() {
                     return;
                 }
                 let stream = Stream(handle);
-                if ready.send(()).is_err() {
+                if ready.send(true).is_err() {
                     return;
                 }
                 while epoch == generation()
                     && matches!(cancel.try_recv(), Err(oneshot::error::TryRecvError::Empty))
                 {
-                    match stream.poll(&source) {
+                    let started = std::time::Instant::now();
+                    let wait = match stream.poll(&source, &output) {
                         Err(_) => break,
-                        Ok(frame) => {
-                            thread::sleep(Duration::from_millis(if frame { 12 } else { 2 }))
+                        Ok(true) => {
+                            Duration::from_secs_f64(1. / 120.).saturating_sub(started.elapsed())
                         }
-                    }
+                        Ok(false) => Duration::from_millis(1),
+                    };
+                    thread::sleep(wait);
                 }
             })?;
-        if wait.await.is_err() {
-            bail!("Cannot capture this display. Check Screen Recording permission and restart talkin.")
+        if !wait.await? {
+            return Ok(None);
         }
-        Ok(Self { _stop: stop })
+        Ok(Some(Self {
+            _stop: stop,
+            preview,
+        }))
     }
 }
 
