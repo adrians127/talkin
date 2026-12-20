@@ -1,5 +1,5 @@
 //! Native capture is thread-affine. Only decoded frames cross into the UI thread.
-use anyhow::{bail, ensure, Result};
+use anyhow::{ensure, Result};
 use libwebrtc::video_frame::{BoxVideoFrame, VideoFormatType, VideoFrame, VideoRotation};
 use std::{ffi::c_void, ptr, thread, time::Duration};
 use tokio::sync::oneshot;
@@ -8,6 +8,16 @@ extern "C" {
     fn tk_microphone() -> bool;
     fn tk_codecs() -> u32;
     fn tk_displays(ids: *mut u64, cap: u32) -> u32;
+    #[cfg(target_os = "macos")]
+    fn tk_screen_access() -> bool;
+    #[cfg(target_os = "macos")]
+    fn tk_start(
+        id: u64,
+        stopped: extern "C" fn(*mut c_void) -> bool,
+        context: *mut c_void,
+        cancelled: *mut bool,
+    ) -> *mut c_void;
+    #[cfg(windows)]
     fn tk_start(id: u64) -> *mut c_void;
     fn tk_stop(handle: *mut c_void);
     #[cfg(target_os = "macos")]
@@ -52,7 +62,50 @@ pub fn capabilities() -> Vec<String> {
         .collect()
 }
 
+#[cfg(target_os = "macos")]
+extern "C" fn stopped(context: *mut c_void) -> bool {
+    // SAFETY: tk_start calls only on the owning worker, before returning.
+    let cancel = unsafe { &mut *context.cast::<oneshot::Receiver<()>>() };
+    !matches!(cancel.try_recv(), Err(oneshot::error::TryRecvError::Empty))
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn closing_the_session_cancels_the_native_picker() {
+    let (stop, mut receiver) = oneshot::channel::<()>();
+    let context = ptr::from_mut(&mut receiver).cast();
+    assert!(!stopped(context));
+    drop(stop);
+    assert!(stopped(context));
+}
+
+#[cfg(target_os = "macos")]
+fn display_choices(granted: bool, physical: impl FnOnce() -> Vec<u64>) -> Vec<u64> {
+    if granted {
+        physical()
+    } else {
+        vec![0]
+    } // A single virtual choice opens the system picker.
+}
+#[cfg(target_os = "macos")]
+#[test]
+fn stale_grant_uses_picker_instead_of_direct_display_ids() {
+    assert_eq!(
+        display_choices(false, || panic!("must not enumerate")),
+        vec![0]
+    );
+    assert_eq!(display_choices(true, || vec![3, 4]), vec![3, 4]);
+}
+
 pub fn displays() -> Vec<u64> {
+    #[cfg(target_os = "macos")]
+    // SAFETY: preflight only queries the current process grant.
+    return display_choices(unsafe { tk_screen_access() }, physical_displays);
+    #[cfg(windows)]
+    physical_displays()
+}
+
+fn physical_displays() -> Vec<u64> {
     let mut ids = [0; 32];
     // SAFETY: both implementations bound their writes to cap and retain no pointer.
     let n = unsafe { tk_displays(ids.as_mut_ptr(), ids.len() as u32) };
@@ -124,21 +177,44 @@ impl Capture {
     pub fn running(&self) -> bool {
         !self._stop.is_closed()
     }
-    pub async fn start(id: u64, source: talkin_rtc::Fanout) -> Result<Self> {
-        ensure!(displays().contains(&id), "Display is no longer available");
+    pub async fn start(id: u64, source: talkin_rtc::Fanout) -> Result<Option<Self>> {
+        ensure!(
+            (cfg!(target_os = "macos") && id == 0) || physical_displays().contains(&id),
+            "Display is no longer available"
+        );
         let epoch = generation();
         let (stop, mut cancel) = oneshot::channel();
         let (ready, wait) = oneshot::channel();
         thread::Builder::new()
             .name("screen-capture".into())
             .spawn(move || {
-                // SAFETY: tk_start checks the monitor ID. The handle never leaves this worker.
+                #[cfg(target_os = "macos")]
+                let handle = {
+                    let mut cancelled = false;
+                    // SAFETY: pointers remain valid for the synchronous call. The native
+                    // picker never captures them in an escaping callback.
+                    let handle = unsafe {
+                        tk_start(
+                            id,
+                            stopped,
+                            ptr::from_mut(&mut cancel).cast(),
+                            &mut cancelled,
+                        )
+                    };
+                    if cancelled {
+                        let _ = ready.send(false);
+                        return;
+                    }
+                    handle
+                };
+                #[cfg(windows)]
+                // SAFETY: the display ID was validated and the handle stays on this worker.
                 let handle = unsafe { tk_start(id) };
                 if handle.is_null() {
                     return;
                 }
                 let stream = Stream(handle);
-                if ready.send(()).is_err() {
+                if ready.send(true).is_err() {
                     return;
                 }
                 while epoch == generation()
@@ -155,10 +231,10 @@ impl Capture {
                     thread::sleep(wait);
                 }
             })?;
-        if wait.await.is_err() {
-            bail!("Cannot capture this display. Check Screen Recording permission and restart talkin.")
+        if !wait.await? {
+            return Ok(None);
         }
-        Ok(Self { _stop: stop })
+        Ok(Some(Self { _stop: stop }))
     }
 }
 

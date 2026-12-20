@@ -328,7 +328,7 @@ pub(super) async fn run(
             result = async { starting.as_mut().unwrap().await }, if starting.is_some() => {
                 starting = None;
                 match result {
-                    Ok(stream) => capture = Some(stream),
+                    Ok(stream) => capture = stream,
                     Err(_) => state.error = Some("capture".into()),
                 }
             },

@@ -46,6 +46,10 @@ The native tests use local sockets and need an active private IPv4 LAN. They gen
 
 The macOS build has an ad hoc signature and no notarization. A different Mac may warn or block it. Build locally on that Mac if needed.
 
+### macOS screen sharing
+
+Quit the old process from the menu bar and launch the new app after rebuilding. An ad hoc build can lose access even when the Screen & System Audio Recording toggle is on. If macOS does not recognize the current build’s grant, choose the display in the system picker when you click **Share screen**. Cancel to stay in the call without sharing.
+
 ### macOS microphone troubleshooting
 
 Quit any earlier copy of talkin before launching the new app. When the first other participant connects, approve microphone access in the system prompt. If you previously denied it, open **System Settings → Privacy & Security → Microphone**, enable talkin and relaunch the app.

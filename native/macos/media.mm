@@ -80,22 +80,122 @@ extern "C" unsigned tk_displays(uint64_t *ids, unsigned cap) {
 }
 @end
 
-extern "C" void *tk_start(uint64_t screenID) {
+// A rebuilt ad hoc bundle may no longer match the persistent recording grant.
+// The system picker grants access only to the display the user selects now.
+@interface TalkinPicker : NSObject <SCContentSharingPickerObserver> {
+@public
+    dispatch_semaphore_t ready;
+    SCContentFilter *selection;
+    BOOL finished, cancelled;
+}
+@end
+
+@implementation TalkinPicker
+- (void)complete:(SCContentFilter *)filter cancelled:(BOOL)didCancel {
+    @synchronized(self) {
+        if (finished) return;
+        finished = YES;
+        selection = filter;
+        cancelled = didCancel;
+        dispatch_semaphore_signal(ready);
+    }
+}
+- (void)contentSharingPicker:(SCContentSharingPicker *)picker
+        didUpdateWithFilter:(SCContentFilter *)filter forStream:(SCStream *)stream {
+    if (!stream)
+        [self complete:filter.style == SCShareableContentStyleDisplay ? filter : nil cancelled:NO];
+}
+- (void)contentSharingPicker:(SCContentSharingPicker *)picker didCancelForStream:(SCStream *)stream {
+    if (!stream) [self complete:nil cancelled:YES];
+}
+- (void)contentSharingPickerStartDidFailWithError:(NSError *)error {
+    [self complete:nil cancelled:NO];
+}
+@end
+
+// Confine the singleton and its observer list to the main queue. A superseded
+// request must never receive a later share's selection or dismiss its picker.
+static TalkinPicker *activePicker;
+// Keep the picker active through stream startup, including error paths.
+struct PickerScope {
+    TalkinPicker *request = nil;
+    ~PickerScope() {
+        TalkinPicker *owner = request;
+        if (!owner) return;
+        dispatch_sync(dispatch_get_main_queue(), ^{
+            if (activePicker != owner) return;
+            SCContentSharingPicker *picker = SCContentSharingPicker.sharedPicker;
+            [picker removeObserver:owner];
+            picker.active = NO;
+            activePicker = nil;
+        });
+    }
+};
+
+static SCContentFilter *pickDisplay(PickerScope &scope, bool (*stopped)(void *), void *context, bool *cancelled) {
+    TalkinPicker *request = scope.request = [TalkinPicker new];
+    request->ready = dispatch_semaphore_create(0);
+    dispatch_sync(dispatch_get_main_queue(), ^{
+        SCContentSharingPicker *picker = SCContentSharingPicker.sharedPicker;
+        if (activePicker) {
+            [picker removeObserver:activePicker];
+            [activePicker complete:nil cancelled:YES];
+            picker.active = NO;
+        }
+        activePicker = request;
+        SCContentSharingPickerConfiguration *config = [SCContentSharingPickerConfiguration new];
+        config.allowedPickerModes = SCContentSharingPickerModeSingleDisplay;
+        config.allowsChangingSelectedContent = NO;
+        picker.defaultConfiguration = config;
+        [picker addObserver:request];
+        picker.active = YES;
+        [picker presentPickerUsingContentStyle:SCShareableContentStyleDisplay];
+    });
+    // The Rust context is borrowed synchronously on the capture worker only.
+    while (dispatch_semaphore_wait(request->ready, dispatch_time(DISPATCH_TIME_NOW, 100*NSEC_PER_MSEC))) {
+        if (stopped(context)) {
+            [request complete:nil cancelled:YES];
+            break;
+        }
+    }
+    @synchronized(request) {
+        *cancelled = request->cancelled || stopped(context);
+        return *cancelled ? nil : request->selection;
+    }
+}
+
+extern "C" bool tk_screen_access() {
+    return CGPreflightScreenCaptureAccess();
+}
+
+extern "C" void *tk_start(uint64_t screenID, bool (*stopped)(void *), void *context, bool *cancelled) {
     @autoreleasepool {
         auto ready = dispatch_semaphore_create(0);
-        __block SCDisplay *display = nil;
-        [SCShareableContent getShareableContentExcludingDesktopWindows:NO onScreenWindowsOnly:YES
-          completionHandler:^(SCShareableContent *content, NSError *) {
-            for (SCDisplay *d in content.displays) {
-                if (d.displayID == screenID) display = d;
-            }
-            dispatch_semaphore_signal(ready);
-        }];
-        if (dispatch_semaphore_wait(ready, dispatch_time(DISPATCH_TIME_NOW, 60*NSEC_PER_SEC)) || !display)
-            return nullptr;
+        SCContentFilter *filter = nil;
+        if (screenID && tk_screen_access()) {
+            __block SCDisplay *display = nil;
+            __block BOOL denied = NO;
+            [SCShareableContent getShareableContentExcludingDesktopWindows:NO onScreenWindowsOnly:YES
+              completionHandler:^(SCShareableContent *content, NSError *error) {
+                denied = error.code == SCStreamErrorUserDeclined;
+                for (SCDisplay *d in content.displays) {
+                    if (d.displayID == screenID) display = d;
+                }
+                dispatch_semaphore_signal(ready);
+            }];
+            if (dispatch_semaphore_wait(ready, dispatch_time(DISPATCH_TIME_NOW, 60*NSEC_PER_SEC)))
+                return nullptr;
+            if (display)
+                filter = [[SCContentFilter alloc] initWithDisplay:display excludingWindows:@[]];
+            else if (!denied)
+                return nullptr;
+        }
+        if (stopped(context)) return nullptr;
+        PickerScope scope;
+        if (!filter) filter = pickDisplay(scope, stopped, context, cancelled);
+        if (!filter) return nullptr;
 
         Screen *screen = [Screen new];
-        SCContentFilter *filter = [[SCContentFilter alloc] initWithDisplay:display excludingWindows:@[]];
         SCStreamConfiguration *config = [SCStreamConfiguration new];
         CGFloat width = filter.contentRect.size.width * filter.pointPixelScale;
         CGFloat height = filter.contentRect.size.height * filter.pointPixelScale;
@@ -114,12 +214,19 @@ extern "C" void *tk_start(uint64_t screenID) {
         if (![stream addStreamOutput:screen type:SCStreamOutputTypeScreen sampleHandlerQueue:queue error:nil])
             return nullptr;
         __block BOOL ok = NO;
+        __block BOOL accessDenied = NO;
         [stream startCaptureWithCompletionHandler:^(NSError *err) {
+            accessDenied = err.code == SCStreamErrorUserDeclined;
             ok = err == nil;
             dispatch_semaphore_signal(ready);
         }];
-        if (dispatch_semaphore_wait(ready, dispatch_time(DISPATCH_TIME_NOW, 10*NSEC_PER_SEC)) || !ok) {
+        bool timedOut = dispatch_semaphore_wait(ready, dispatch_time(DISPATCH_TIME_NOW, 10*NSEC_PER_SEC));
+        if (timedOut || !ok) {
             [stream stopCaptureWithCompletionHandler:nil];
+            // Access can be revoked between enumeration and stream startup.
+            // Retry once through the picker, never after picker cancellation.
+            if (!timedOut && accessDenied && !scope.request && !stopped(context))
+                return tk_start(0, stopped, context, cancelled);
             return nullptr;
         }
         screen->stream = stream;

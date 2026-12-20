@@ -30,11 +30,14 @@ if (
   );
 }
 const info = plist(readFileSync(app + "/Contents/Info.plist"));
+if (!info.NSScreenCaptureUsageDescription?.trim()) {
+  throw new Error("Missing screen capture usage description.");
+}
 if (!info.NSMicrophoneUsageDescription?.trim()) {
   throw new Error(
     "The packaged Info.plist lacks a microphone usage description.",
   );
 }
 console.log(
-  "Verified macOS signature, audio input entitlement and microphone usage description.",
+  "Verified macOS signature, audio input entitlement and microphone and screen capture usage descriptions.",
 );

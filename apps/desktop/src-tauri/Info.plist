@@ -2,6 +2,8 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+  <key>NSScreenCaptureUsageDescription</key>
+  <string>Share the display you select with participants on your approved local network.</string>
   <key>NSMicrophoneUsageDescription</key>
   <string>Send your voice to participants on the LAN you approve.</string>
   <key>NSLocalNetworkUsageDescription</key>
