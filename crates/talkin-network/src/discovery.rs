@@ -35,7 +35,9 @@ impl Beacon {
 #[cfg(windows)]
 fn constrain(socket: &Socket, index: u32) -> io::Result<()> {
     use std::os::windows::io::AsRawSocket;
-    use windows_sys::Win32::Networking::WinSock::*;
+    use windows_sys::Win32::Networking::WinSock::{
+        setsockopt, WSAGetLastError, IPPROTO_IP, IP_ADD_IFLIST, IP_IFLIST,
+    };
     for (option, value) in [(IP_IFLIST, 1u32), (IP_ADD_IFLIST, index)] {
         // SAFETY: socket and the DWORD argument remain live during setsockopt.
         if unsafe {
