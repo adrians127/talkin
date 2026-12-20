@@ -103,13 +103,22 @@ test("start and stop sharing alone, then share with a late arrival", async ({
   await page.getByText("Share screen").click();
   await page.getByText("Display 2").click();
   await expect(page.getByText(/Anyone who joins/)).toBeVisible();
+  const preview = page.getByLabel("Your screen preview");
+  const width = () => page.evaluate(() => Number(document.body.dataset.width));
+  await expect(preview).toBeVisible();
+  await expect.poll(width).toBeGreaterThan(0);
+  await expect(page.getByLabel("Video quality")).toHaveCount(0);
   await page.getByText("Stop sharing").click();
   await expect(page.getByText("You’re alone in the room")).toBeVisible();
+  await expect(preview).toHaveCount(0);
+  await expect.poll(width).toBe(0);
   await page.getByText("Share screen").click();
   await page.getByText("Display 2").click();
   await expect(page.getByText("Sharing your screen")).toBeVisible();
   await page.evaluate((p) => window.update({ participants: p }), participants);
   await expect(page.getByText(/Anyone who joins/)).toBeHidden();
+  await expect(preview).toBeVisible();
+  await expect.poll(width).toBeGreaterThan(0);
   await expect(page.getByText("Sharing your screen")).toBeVisible();
 });
 

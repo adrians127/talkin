@@ -335,6 +335,22 @@ main {
 .badges span:has(.lucide-mic-off) {
   color: var(--red);
 }
+.preview-status {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  padding: 12px 16px;
+  background: #15181f;
+  color: var(--muted);
+  font-size: 13px;
+}
+.preview-status strong {
+  color: var(--mint);
+}
+.preview-status span {
+  flex: 1 1 260px;
+}
 .video {
   background: black;
 }

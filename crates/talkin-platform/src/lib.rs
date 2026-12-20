@@ -1,6 +1,9 @@
-//! Native capture is thread-affine. Only decoded frames cross into the UI thread.
+//! Native capture is thread-affine. Only owned frames cross into the UI thread.
 use anyhow::{ensure, Result};
-use libwebrtc::video_frame::{BoxVideoFrame, VideoFormatType, VideoFrame, VideoRotation};
+use libwebrtc::video_frame::{
+    BoxVideoFrame, VideoBuffer, VideoFormatType, VideoFrame, VideoRotation,
+};
+use std::sync::{Arc, Mutex};
 use std::{ffi::c_void, ptr, thread, time::Duration};
 use tokio::sync::oneshot;
 
@@ -120,9 +123,43 @@ impl Drop for Stream {
     }
 }
 
+// Per-capture slot. The room can sample at a lower rate without backpressure
+// or letting a stopped worker publish frames to the next presenter.
+#[derive(Clone, Default)]
+struct Preview(Arc<Mutex<Option<BoxVideoFrame>>>);
+
+impl Preview {
+    fn publish<T: VideoBuffer + AsRef<dyn VideoBuffer> + 'static>(
+        &self,
+        source: &talkin_rtc::Fanout,
+        buffer: T,
+    ) {
+        let frame = VideoFrame::new(VideoRotation::VideoRotation0, buffer);
+        source.capture_frame(&frame);
+        let owned: BoxVideoFrame = VideoFrame::new(frame.rotation, Box::new(frame.buffer));
+        *self.0.lock().unwrap() = Some(owned);
+    }
+
+    fn take(&self) -> Option<BoxVideoFrame> {
+        self.0.lock().unwrap().take()
+    }
+}
+
+#[test]
+fn preview_keeps_only_the_latest_frame_without_viewers() {
+    use libwebrtc::video_frame::I420Buffer;
+    let source = talkin_rtc::Fanout::default();
+    let preview = Preview::default();
+    let worker = preview.clone();
+    worker.publish(&source, I420Buffer::new(16, 16));
+    worker.publish(&source, I420Buffer::new(32, 16));
+    assert_eq!(preview.take().unwrap().buffer.width(), 32);
+    assert!(preview.take().is_none());
+}
+
 impl Stream {
     #[cfg(target_os = "macos")]
-    fn poll(&self, source: &talkin_rtc::Fanout) -> Result<bool> {
+    fn poll(&self, source: &talkin_rtc::Fanout, preview: &Preview) -> Result<bool> {
         let mut cv = ptr::null_mut();
         // SAFETY: tk_poll transfers a retained CVPixelBuffer on success.
         let result = unsafe { tk_poll(self.0, &mut cv) };
@@ -133,12 +170,12 @@ impl Stream {
         // SAFETY: webrtc-sys 0.4.1 consumes the transferred +1 reference.
         let image =
             unsafe { libwebrtc::video_frame::native::NativeBuffer::from_cv_pixel_buffer(cv) };
-        source.capture_frame(&VideoFrame::new(VideoRotation::VideoRotation0, image));
+        preview.publish(source, image);
         Ok(true)
     }
 
     #[cfg(windows)]
-    fn poll(&self, source: &talkin_rtc::Fanout) -> Result<bool> {
+    fn poll(&self, source: &talkin_rtc::Fanout, preview: &Preview) -> Result<bool> {
         use libwebrtc::{native::yuv_helper::argb_to_i420, video_frame::I420Buffer};
         let (mut data, mut w, mut h, mut pitch) = (ptr::null(), 0, 0, 0);
         // SAFETY: valid out parameters, handle remains owned by this thread.
@@ -164,16 +201,21 @@ impl Stream {
                 (h as f64 * ratio) as i32 & !1,
             );
         }
-        source.capture_frame(&VideoFrame::new(VideoRotation::VideoRotation0, buffer));
+        preview.publish(source, buffer);
         Ok(true)
     }
 }
 
 /// Dropping this sender also cancels a start in progress.
 pub struct Capture {
+    preview: Preview,
     _stop: oneshot::Sender<()>,
 }
 impl Capture {
+    pub fn take_preview(&self) -> Option<BoxVideoFrame> {
+        self.preview.take()
+    }
+
     pub fn running(&self) -> bool {
         !self._stop.is_closed()
     }
@@ -183,6 +225,8 @@ impl Capture {
             "Display is no longer available"
         );
         let epoch = generation();
+        let preview = Preview::default();
+        let output = preview.clone();
         let (stop, mut cancel) = oneshot::channel();
         let (ready, wait) = oneshot::channel();
         thread::Builder::new()
@@ -221,7 +265,7 @@ impl Capture {
                     && matches!(cancel.try_recv(), Err(oneshot::error::TryRecvError::Empty))
                 {
                     let started = std::time::Instant::now();
-                    let wait = match stream.poll(&source) {
+                    let wait = match stream.poll(&source, &output) {
                         Err(_) => break,
                         Ok(true) => {
                             Duration::from_secs_f64(1. / 120.).saturating_sub(started.elapsed())
@@ -234,7 +278,10 @@ impl Capture {
         if !wait.await? {
             return Ok(None);
         }
-        Ok(Some(Self { _stop: stop }))
+        Ok(Some(Self {
+            _stop: stop,
+            preview,
+        }))
     }
 }
 

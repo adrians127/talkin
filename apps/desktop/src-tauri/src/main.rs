@@ -253,6 +253,10 @@ async fn leave(manager: Manager<'_>, app: AppHandle) -> Reply {
     Ok(())
 }
 
+fn has_video(snapshot: &Snapshot) -> bool {
+    snapshot.receiving || snapshot.sharing
+}
+
 #[tauri::command]
 async fn viewport(
     manager: Manager<'_>,
@@ -263,7 +267,7 @@ async fn viewport(
     width: f64,
     height: f64,
 ) -> Reply {
-    if width > 0. && height > 0. && !manager.lock().await.snapshot().receiving {
+    if width > 0. && height > 0. && !has_video(&manager.lock().await.snapshot()) {
         return Ok(());
     }
     position(window, video.inner().clone(), [x, y, width, height])
@@ -434,7 +438,7 @@ fn desktop(app: &tauri::App) -> tauri::Result<()> {
             {
                 show(&app);
             }
-            if !snapshot.receiving && (previous.receiving || video.lock().unwrap().visible) {
+            if !has_video(&snapshot) && (has_video(&previous) || video.lock().unwrap().visible) {
                 let _ = position(window.clone(), video.clone(), [0.; 4]);
                 let _ = presentation(&window, &video, false);
             }

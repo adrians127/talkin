@@ -46,21 +46,9 @@ function Signal() {
   );
 }
 
-function RemoteVideo(props: Props) {
-  const { session, run, t } = props;
+function useViewport() {
   const area = useRef<HTMLDivElement>(null);
-  const [full, setFull] = useState(false);
-  const [panel, setPanel] = useState(true);
   const [failed, setFailed] = useState(false);
-  const presenter = session.participants.find(
-    (p) => p.id === session.presenter,
-  );
-  function toggle() {
-    void run(async () => {
-      await invoke("fullscreen", { enabled: !full });
-      setFull(!full);
-    });
-  }
   useLayoutEffect(() => {
     const element = area.current!;
     function position() {
@@ -79,6 +67,39 @@ function RemoteVideo(props: Props) {
       );
     };
   }, []);
+  return { area, failed, setFailed };
+}
+
+function LocalPreview({ session, t }: Props) {
+  const { area, failed } = useViewport();
+  return (
+    <main>
+      <div ref={area} className="video" aria-label={t.preview} />
+      <div className="preview-status">
+        <strong>{t.sharing}</strong>
+        {session.muted && <MicOff size={16} aria-label={t.muted} />}
+        {!hasPeer(session) && <span>{t.waitingShare}</span>}
+        {failed && <span role="alert">{t.failure}</span>}
+      </div>
+    </main>
+  );
+}
+
+function RemoteVideo(props: Props) {
+  const { session, run, t } = props;
+  const { area, failed, setFailed } = useViewport();
+  const [full, setFull] = useState(false);
+  const [panel, setPanel] = useState(true);
+
+  const presenter = session.participants.find(
+    (p) => p.id === session.presenter,
+  );
+  function toggle() {
+    void run(async () => {
+      await invoke("fullscreen", { enabled: !full });
+      setFull(!full);
+    });
+  }
   useEffect(() => {
     if (!full) return;
     let timer: number;
@@ -125,7 +146,7 @@ function RemoteVideo(props: Props) {
       window.removeEventListener("focusout", move);
       void invoke("fullscreen", { enabled: false }).catch(() => {});
     };
-  }, [full]);
+  }, [full, setFailed]);
   return (
     <main className={full ? "full" : ""}>
       <div
@@ -151,6 +172,7 @@ function RemoteVideo(props: Props) {
 export default function Stage(props: Props) {
   const { session, t } = props;
   if (session.receiving) return <RemoteVideo {...props} />;
+  if (session.sharing) return <LocalPreview {...props} />;
   const connected = hasPeer(session);
   return (
     <main>
@@ -168,18 +190,12 @@ export default function Stage(props: Props) {
           <h2>
             {session.preparing
               ? t.startingShare
-              : session.sharing
-                ? t.sharing
-                : connected
-                  ? t.voice
-                  : t.alone}
+              : connected
+                ? t.voice
+                : t.alone}
           </h2>
           {!connected && (
-            <p>
-              {session.sharing || session.preparing
-                ? t.waitingShare
-                : t.waiting}
-            </p>
+            <p>{session.preparing ? t.waitingShare : t.waiting}</p>
           )}
         </div>
       </div>

@@ -249,6 +249,8 @@ pub(super) async fn run(
     let mut capture: Option<Capture> = None;
     let mut starting = None;
     let began = Instant::now();
+    let mut preview = interval(Duration::from_secs_f64(1. / 30.));
+    preview.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut tick = interval(Duration::from_millis(100));
     tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut stats = Instant::now();
@@ -332,6 +334,12 @@ pub(super) async fn run(
                     Err(_) => state.error = Some("capture".into()),
                 }
             },
+            _ = preview.tick(), if capture.is_some() => {
+                if let Some(frame) = capture.as_ref().and_then(Capture::take_preview) {
+                    render(frame);
+                }
+                continue;
+            }
             _ = tick.tick() => {}
         }
 
