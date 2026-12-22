@@ -221,6 +221,15 @@ async fn mute(manager: Manager<'_>, muted: bool) -> Reply {
 }
 
 #[tauri::command]
+async fn decide_video(manager: Manager<'_>, token: String, allow: bool) -> Reply {
+    manager
+        .lock()
+        .await
+        .control(Control::Decide(token, allow))
+        .map_err(message)
+}
+
+#[tauri::command]
 async fn set_video_preferences(
     manager: Manager<'_>,
     stream: String,
@@ -520,6 +529,7 @@ fn main() {
             mute,
             share,
             set_video_preferences,
+            decide_video,
             leave,
             viewport
         ])

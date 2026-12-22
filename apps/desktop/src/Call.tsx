@@ -36,6 +36,24 @@ export function hasPeer(session: Props["session"]) {
   return session.participants.slice(1).some((p) => p.connected);
 }
 
+export function Recovery({ session, t, run, pending }: Props) {
+  const token = session.recovery;
+  if (!token) return null;
+  const decide = (allow: boolean) =>
+    run(() => invoke("decide_video", { token, allow }));
+  return (
+    <div role="alert">
+      <p>{session.sharing ? t.encode : t.decode}</p>
+      <button disabled={pending} onClick={() => decide(true)}>
+        {t.allowCpu}
+      </button>
+      <button disabled={pending} onClick={() => decide(false)}>
+        {t.voiceOnly}
+      </button>
+    </div>
+  );
+}
+
 export default function Call(props: Props) {
   const { session, t, run, pending } = props;
   const [screens, setScreens] = useState<Monitor[]>([]);
@@ -74,6 +92,7 @@ export default function Call(props: Props) {
         ))}
       </ul>
       <div className="bottom">
+        <Recovery {...props} />
         {session.microphone === "unavailable" && (
           <>
             <p role="alert">{t.mic}</p>

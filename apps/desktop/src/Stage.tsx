@@ -1,7 +1,7 @@
 import { useLayoutEffect, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Maximize, Minimize, MicOff } from "lucide-react";
-import { Mute, hasPeer } from "./Call";
+import { Mute, hasPeer, Recovery } from "./Call";
 import type { Props } from "./session";
 
 import { OutgoingStats, VideoControls } from "./VideoControls";
@@ -162,10 +162,11 @@ function RemoteVideo(props: Props) {
         onDoubleClick={toggle}
       />
 
-      <div className="controls" hidden={full && !panel}>
+      <div className="controls" hidden={full && !panel && !session.recovery}>
         <bdi>{presenter?.name}</bdi>
         <VideoControls {...props} />
         {failed && <span role="alert">{t.failure}</span>}
+        {full && <Recovery {...props} />}
         {full && <Mute {...props} />}
         <button onClick={toggle} aria-label={full ? t.exitFull : t.full}>
           {full ? <Minimize /> : <Maximize />}

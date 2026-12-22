@@ -38,6 +38,7 @@ test.beforeEach(async ({ page }) => {
       receiving: false,
       source: null,
       playback: null,
+      recovery: null,
       sharing: false,
       stats: [],
       samples: 0,
@@ -62,6 +63,12 @@ test.beforeEach(async ({ page }) => {
               return;
             case "retry":
               state.microphone = "live";
+              return;
+            case "decide_video":
+              if (args.token === state.recovery) {
+                state.recovery = null;
+                document.body.dataset.cpu = String(args.allow);
+              }
               return;
             case "share":
               state.sharing = args.id === "2";
@@ -269,4 +276,19 @@ test("language changes and forget at minimum size", async ({ page }) => {
   await page.getByText("ネットワークを削除").click();
   await expect(page.getByText("信頼して参加")).toBeVisible();
   await expect(page.locator("body")).toHaveJSProperty("scrollWidth", 900);
+});
+
+test("CPU decisions require local confirmation for the current share", async ({
+  page,
+}) => {
+  await page.evaluate(() =>
+    window.update({ sharing: true, recovery: "local-choice" }),
+  );
+  await expect(page.getByText(/Hardware encoding failed/)).toBeVisible();
+  await expect(page.locator("body")).not.toHaveAttribute("data-cpu", "true");
+  await page.getByText("Voice only", { exact: true }).click();
+  await expect(page.locator("body")).toHaveAttribute("data-cpu", "false");
+  await page.evaluate(() => window.update({ recovery: "another-choice" }));
+  await page.getByText("Use CPU", { exact: true }).click();
+  await expect(page.locator("body")).toHaveAttribute("data-cpu", "true");
 });
