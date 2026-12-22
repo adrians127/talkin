@@ -35,6 +35,7 @@ fn main() {
                 "windowsapp",
                 "d3d11",
                 "dxgi",
+                "d3dcompiler",
                 "mfplat",
                 "mfuuid",
                 "ole32",

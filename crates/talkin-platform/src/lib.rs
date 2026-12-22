@@ -3,7 +3,10 @@ use anyhow::{ensure, Result};
 use libwebrtc::video_frame::{
     BoxVideoFrame, VideoBuffer, VideoFormatType, VideoFrame, VideoRotation,
 };
-use std::sync::{Arc, Mutex};
+use std::sync::{
+    atomic::{AtomicU8, Ordering},
+    Arc, Mutex,
+};
 use std::{ffi::c_void, ptr, thread, time::Duration};
 use tokio::sync::oneshot;
 
@@ -21,7 +24,34 @@ extern "C" {
         cancelled: *mut bool,
     ) -> *mut c_void;
     #[cfg(windows)]
-    fn tk_start(id: u64) -> *mut c_void;
+    fn tk_start(
+        id: u64,
+        mode: u32,
+        fps: u32,
+        context: *mut c_void,
+        stop: extern "C" fn(*mut c_void) -> bool,
+    ) -> *mut c_void;
+    #[cfg(windows)]
+    fn tk_picture(handle: *const c_void) -> *mut c_void;
+    #[cfg(windows)]
+    fn tk_render_picture(handle: *mut c_void, w: u32, h: u32);
+    #[cfg(windows)]
+    fn tk_preview(handle: *mut c_void) -> *mut c_void;
+    #[cfg(windows)]
+    fn tk_encode_view(
+        handle: *mut c_void,
+        id: u64,
+        codec: u32,
+        height: u32,
+        fps: u32,
+        submit: bool,
+        key: bool,
+        rate: u32,
+        data: *mut *const u8,
+        size: *mut u32,
+        w: *mut u32,
+        h: *mut u32,
+    ) -> i32;
     fn tk_stop(handle: *mut c_void);
     #[cfg(target_os = "macos")]
     fn tk_poll(handle: *mut c_void, image: *mut *mut c_void) -> i32;
@@ -32,6 +62,7 @@ extern "C" {
         width: *mut u32,
         height: *mut u32,
         stride: *mut u32,
+        cpu: bool,
     ) -> i32;
     fn tk_viewport(window: *mut c_void, x: f64, y: f64, w: f64, h: f64);
     fn tk_render(cv: *mut c_void, bgra: *const u8, w: u32, h: u32);
@@ -65,7 +96,6 @@ pub fn capabilities() -> Vec<String> {
         .collect()
 }
 
-#[cfg(target_os = "macos")]
 extern "C" fn stopped(context: *mut c_void) -> bool {
     // SAFETY: tk_start calls only on the owning worker, before returning.
     let cancel = unsafe { &mut *context.cast::<oneshot::Receiver<()>>() };
@@ -159,7 +189,12 @@ fn preview_keeps_only_the_latest_frame_without_viewers() {
 
 impl Stream {
     #[cfg(target_os = "macos")]
-    fn poll(&self, source: &talkin_rtc::Fanout, preview: &Preview) -> Result<bool> {
+    fn poll(
+        &self,
+        source: &talkin_rtc::Fanout,
+        preview: &Preview,
+        _mode: &AtomicU8,
+    ) -> Result<bool> {
         let mut cv = ptr::null_mut();
         // SAFETY: tk_poll transfers a retained CVPixelBuffer on success.
         let result = unsafe { tk_poll(self.0, &mut cv) };
@@ -175,14 +210,94 @@ impl Stream {
     }
 
     #[cfg(windows)]
-    fn poll(&self, source: &talkin_rtc::Fanout, preview: &Preview) -> Result<bool> {
+    fn poll(
+        &self,
+        source: &talkin_rtc::Fanout,
+        preview: &Preview,
+        mode: &AtomicU8,
+    ) -> Result<bool> {
         use libwebrtc::{native::yuv_helper::argb_to_i420, video_frame::I420Buffer};
         let (mut data, mut w, mut h, mut pitch) = (ptr::null(), 0, 0, 0);
+        let cpu = mode.load(Ordering::Acquire) == CPU;
         // SAFETY: valid out parameters, handle remains owned by this thread.
-        let result = unsafe { tk_poll(self.0, &mut data, &mut w, &mut h, &mut pitch) };
+        let result = unsafe { tk_poll(self.0, &mut data, &mut w, &mut h, &mut pitch, cpu) };
         ensure!(result >= 0, "Display capture was interrupted");
         if result == 0 {
             return Ok(false);
+        }
+        if !cpu {
+            use libwebrtc::video_frame::{
+                native::NativeBuffer, EncodedFrameType, EncodedVideoCodec, EncodedVideoFrame,
+            };
+            // SAFETY: tk_preview transfers one owned texture lease. Wrapping it never maps the pixels.
+            let p = unsafe { tk_preview(self.0) };
+            ensure!(!p.is_null(), "Cannot retain preview");
+            let image = unsafe { NativeBuffer::from_d3d_picture(p) };
+            let frame: BoxVideoFrame =
+                VideoFrame::new(VideoRotation::VideoRotation0, Box::new(image));
+            *preview.0.lock().unwrap() = Some(frame);
+            if mode.load(Ordering::Acquire) != GPU {
+                return Ok(true);
+            }
+            source.for_each_view(|id, profile, submit, sink| {
+                let (codec, format) = match profile.codec {
+                    talkin_rtc::VideoCodec::Av1 => (4, EncodedVideoCodec::AV1),
+                    talkin_rtc::VideoCodec::H265 => (2, EncodedVideoCodec::H265),
+                    talkin_rtc::VideoCodec::H264 => (1, EncodedVideoCodec::H264),
+                    _ => {
+                        mode.store(FAILED, Ordering::Release);
+                        return;
+                    }
+                };
+                let (mut payload, mut size, mut width, mut height) = (ptr::null(), 0, 0, 0);
+                let key = submit && (sink.take_keyframe_request() || result == 3);
+                let rate = if submit {
+                    sink.take_rate_control_request()
+                        .map_or(0, |r| r.target_bitrate_bps as u32)
+                } else {
+                    0
+                };
+                // SAFETY: all native resources are thread-affine. Copy the
+                // compressed access unit before invoking the next viewer.
+                let r = unsafe {
+                    tk_encode_view(
+                        self.0,
+                        id,
+                        codec,
+                        profile.height.into(),
+                        profile.fps.into(),
+                        submit,
+                        key,
+                        rate,
+                        &mut payload,
+                        &mut size,
+                        &mut width,
+                        &mut height,
+                    )
+                };
+                if !submit {
+                    return;
+                }
+                if r <= 0 || size == 0 || size > 16 * 1024 * 1024 || payload.is_null() {
+                    let _ = mode.compare_exchange(GPU, FAILED, Ordering::AcqRel, Ordering::Acquire);
+                    return;
+                }
+                // SAFETY: the encoder holds size initialized bytes until reuse.
+                let payload = unsafe { std::slice::from_raw_parts(payload, size as usize) };
+                sink.capture_encoded_frame(&EncodedVideoFrame {
+                    codec: format,
+                    payload,
+                    timestamp_us: 0,
+                    frame_type: if r == 2 {
+                        EncodedFrameType::Key
+                    } else {
+                        EncodedFrameType::Delta
+                    },
+                    resolution: libwebrtc::video_source::VideoResolution { width, height },
+                    frame_metadata: None,
+                });
+            });
+            return Ok(true);
         }
         ensure!(
             w > 0 && h > 0 && w <= 16384 && h <= 16384 && pitch >= 4 * w && pitch <= 131072,
@@ -194,8 +309,8 @@ impl Stream {
         let (sy, su, sv) = buffer.strides();
         let (y, u, v) = buffer.data_mut();
         argb_to_i420(pixels, pitch, y, sy, u, su, v, sv, w as i32, h as i32);
-        if w > 2560 || h > 1440 {
-            let ratio = (2560. / w as f64).min(1440. / h as f64);
+        if w > 1920 || h > 1080 || (w | h) & 1 != 0 {
+            let ratio = 1.0_f64.min(1920. / w as f64).min(1080. / h as f64);
             buffer = buffer.scale(
                 (w as f64 * ratio) as i32 & !1,
                 (h as f64 * ratio) as i32 & !1,
@@ -206,12 +321,24 @@ impl Stream {
     }
 }
 
+const GPU: u8 = 0;
+const FAILED: u8 = 1;
+const CPU: u8 = 2;
+
 /// Dropping this sender also cancels a start in progress.
 pub struct Capture {
+    pub av1: bool,
+    mode: Arc<AtomicU8>,
     preview: Preview,
     _stop: oneshot::Sender<()>,
 }
 impl Capture {
+    pub fn failed(&self) -> bool {
+        self.mode.load(Ordering::Acquire) == FAILED
+    }
+    pub fn allow_cpu(&self) {
+        self.mode.store(CPU, Ordering::Release);
+    }
     pub fn take_preview(&self) -> Option<BoxVideoFrame> {
         self.preview.take()
     }
@@ -225,6 +352,8 @@ impl Capture {
             "Display is no longer available"
         );
         let epoch = generation();
+        let mode = Arc::new(AtomicU8::new(GPU));
+        let backend = mode.clone();
         let preview = Preview::default();
         let output = preview.clone();
         let (stop, mut cancel) = oneshot::channel();
@@ -246,39 +375,59 @@ impl Capture {
                         )
                     };
                     if cancelled {
-                        let _ = ready.send(false);
+                        let _ = ready.send(None);
                         return;
                     }
                     handle
                 };
                 #[cfg(windows)]
+                let av1 = {
+                    extern "C" {
+                        fn tk_gpu_probe(codec: u32, monitor: u64) -> u32;
+                    }
+                    // SAFETY: generates synthetic frames on the selected adapter without reading the monitor.
+                    unsafe { tk_gpu_probe(4, id) & 1 != 0 }
+                };
+                #[cfg(not(windows))]
+                let av1 = true;
+                #[cfg(windows)]
                 // SAFETY: the display ID was validated and the handle stays on this worker.
-                let handle = unsafe { tk_start(id) };
+                let handle =
+                    unsafe { tk_start(id, 0, 120, ptr::from_mut(&mut cancel).cast(), stopped) };
                 if handle.is_null() {
                     return;
                 }
                 let stream = Stream(handle);
-                if ready.send(true).is_err() {
+                if ready.send(Some(av1)).is_err() {
                     return;
                 }
+                let mut next = std::time::Instant::now();
                 while epoch == generation()
                     && matches!(cancel.try_recv(), Err(oneshot::error::TryRecvError::Empty))
                 {
-                    let started = std::time::Instant::now();
-                    let wait = match stream.poll(&source, &output) {
+                    let wait = match stream.poll(&source, &output, &backend) {
                         Err(_) => break,
                         Ok(true) => {
-                            Duration::from_secs_f64(1. / 120.).saturating_sub(started.elapsed())
+                            let fps = if backend.load(Ordering::Acquire) == CPU {
+                                30.
+                            } else {
+                                120.
+                            };
+                            let now = std::time::Instant::now();
+                            next = (next + Duration::from_secs_f64(1. / fps)).max(now);
+                            next.saturating_duration_since(now)
                         }
                         Ok(false) => Duration::from_millis(1),
                     };
                     thread::sleep(wait);
                 }
             })?;
-        if !wait.await? {
+        let Some(av1) = wait.await? else {
             return Ok(None);
-        }
+        };
         Ok(Some(Self {
+            av1,
+            mode,
             _stop: stop,
             preview,
         }))
@@ -307,6 +456,12 @@ pub unsafe fn render(frame: BoxVideoFrame) {
             unsafe { tk_render(cv, ptr::null(), w, h) }
             return;
         }
+    }
+    #[cfg(windows)]
+    if buffer.as_native().is_some() {
+        // SAFETY: frame owns the native picture until present returns.
+        unsafe { tk_render_picture(tk_picture(buffer.native_handle()), w, h) };
+        return;
     }
     let mut bgra = vec![0; (w * h * 4) as usize];
     buffer.to_argb(VideoFormatType::ARGB, &mut bgra, w * 4, w as i32, h as i32);
