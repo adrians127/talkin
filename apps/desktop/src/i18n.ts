@@ -30,6 +30,11 @@ const en = {
   stop: "Stop sharing",
   leave: "Leave call",
   cancel: "Cancel",
+  encode: "Hardware encoding failed. Use CPU for this share at up to 1080p30?",
+  decode:
+    "Hardware decoding failed. Use CPU to watch this share at up to 1080p30?",
+  allowCpu: "Use CPU",
+  voiceOnly: "Voice only",
   display: "Display",
   choose: "Select a display",
   alone: "You’re alone in the room",
@@ -109,6 +114,12 @@ const pl: Copy = {
   stop: "Zatrzymaj udostępnianie",
   leave: "Opuść rozmowę",
   cancel: "Anuluj",
+  encode:
+    "Kodowanie sprzętowe nie działa. Użyć CPU do tego udostępniania do 1080p30?",
+  decode:
+    "Dekodowanie sprzętowe nie działa. Użyć CPU do odbioru tego obrazu do 1080p30?",
+  allowCpu: "Użyj CPU",
+  voiceOnly: "Tylko głos",
   display: "Monitor",
   choose: "Wybierz monitor",
   alone: "Jesteś sam w pokoju",
@@ -185,6 +196,12 @@ const ja: Copy = {
   stop: "画面共有を停止",
   leave: "通話を終了",
   cancel: "キャンセル",
+  encode:
+    "ハードウェアエンコードに失敗しました。今回の共有で CPU を使用しますか（最大 1080p30）？",
+  decode:
+    "ハードウェアデコードに失敗しました。今回の受信で CPU を使用しますか（最大 1080p30）？",
+  allowCpu: "CPU を使用",
+  voiceOnly: "音声のみ",
   display: "ディスプレイ",
   choose: "ディスプレイを選択",
   alone: "ルームにはあなただけがいます",

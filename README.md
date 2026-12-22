@@ -14,6 +14,13 @@ Open talkin on computers on the same trusted private IPv4 LAN to join one shared
 
 If other users are missing, check both builds, subnet, Wi-Fi client isolation and firewall rules. Allow TCP and UDP port 47321 and dynamic WebRTC UDP on the trusted LAN only. Discovery uses 239.255.47.21 with TTL 1 and subnet broadcast. Never forward these ports to the internet.
 
+## Windows GPU video
+
+On Windows 11 x64 with supported NVIDIA hardware, capture, scaling, NVENC,
+NVDEC and local preview use D3D11. Hardware video errors offer a local
+choice to continue with H.264 on CPU up to 1080p30 for this share.
+Stopping clears the choice. See the [GPU decision](docs/adr/gpu-video.md).
+
 ## Watching a screen
 
 Choose video quality and codec independently below the video, including in fullscreen. Each viewer starts with Auto readability and Auto codec on every new share. Readability prioritizes text detail and motion prioritizes frame rate. Auto codec tries AV1, VP9 and H.264 in order. H.265 is manual when both peers support it. Disabled choices indicate missing WebRTC support.

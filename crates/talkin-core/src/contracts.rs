@@ -101,6 +101,7 @@ pub struct Snapshot {
     pub sharing: bool,
     pub receiving: bool,
     pub source: Option<(u32, u32)>,
+    pub recovery: Option<String>,
     pub playback: Option<VideoPlaybackState>,
     pub stats: Vec<String>,
     pub samples: u32,

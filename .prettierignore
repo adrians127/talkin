@@ -5,3 +5,4 @@ target/
 docs/
 test-results/
 playwright-report/
+vendor/

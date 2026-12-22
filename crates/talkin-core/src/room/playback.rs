@@ -4,7 +4,8 @@ use serde_json::json;
 use talkin_network::SwitchId;
 
 pub(super) enum Command {
-    Share(Option<Uuid>),
+    Share(Option<Uuid>, bool),
+    Software(Uuid),
     Select(Uuid, VideoPreferences),
 }
 #[derive(Default)]
@@ -58,6 +59,8 @@ pub(super) struct Playback<'a> {
     waiting: Option<SwitchId>,
     queued: Option<(u32, VideoPreferences)>,
     initialized: bool,
+    software: bool,
+    av1: bool,
     adapt: Adapt,
     sampled: Instant,
 }
@@ -77,6 +80,8 @@ impl<'a> Playback<'a> {
             waiting: None,
             queued: None,
             initialized: false,
+            software: false,
+            av1: true,
             adapt: Adapt::default(),
             sampled: Instant::now(),
         }
@@ -86,17 +91,26 @@ impl<'a> Playback<'a> {
     }
     pub fn command(&mut self, command: Command) -> Result<()> {
         match command {
-            Command::Share(stream) => {
+            Command::Share(stream, av1) => {
+                self.av1 = av1;
                 self.peer.sharing(false);
                 self.waiting = None;
                 self.queued = None;
                 self.initialized = false;
                 self.stream = stream;
+                self.software = false;
                 self.current = None;
                 self.change = None;
                 self.revision = 0;
                 self.adapt = Adapt::default();
                 self.tx.try_send(Signal::Sharing(stream))?;
+            }
+            Command::Software(stream) if self.stream == Some(stream) => {
+                self.software = true;
+                self.queued = Some((
+                    self.queued.map_or(self.revision, |p| p.0),
+                    crate::recovery::low(),
+                ));
             }
             Command::Select(stream, preferences)
                 if self.viewer.stream == Some(stream) && !self.viewer.state.pending =>
@@ -275,7 +289,14 @@ impl<'a> Playback<'a> {
                     && revision > self.revision
                     && self.queued.is_none_or(|(r, _)| revision > r)
                 {
-                    self.queued = Some((revision, preferences));
+                    self.queued = Some((
+                        revision,
+                        if self.software {
+                            crate::recovery::low()
+                        } else {
+                            preferences
+                        },
+                    ));
                 }
             }
             Signal::Applying { stream, revision } => {
@@ -378,15 +399,31 @@ impl<'a> Playback<'a> {
         if self.offered.is_some() {
             return Ok(());
         }
+        // Keep the receiver's explicit choices intact. Auto can skip an
+        // unsupported NVENC AV1 profile without requesting CPU consent.
+        let automatic: Vec<_> = self
+            .available
+            .iter()
+            .copied()
+            .filter(|c| self.av1 || *c != VideoCodec::Av1)
+            .collect();
         if let Some((revision, preferences)) = self.queued.take() {
             self.revision = revision;
-            if let Some(target) =
-                Target::select(preferences, &self.available, self.current.as_ref())
-            {
+            if let Some(target) = Target::select(
+                preferences,
+                if preferences.codec == VideoCodec::Auto {
+                    &automatic
+                } else {
+                    &self.available
+                },
+                self.current.as_ref(),
+            ) {
                 self.begin(target).await?;
             } else {
                 self.ack(false)?;
             }
+        } else if self.software {
+            return Ok(());
         } else if let Some(current) = &self.current {
             report["adaptation"] = json!({"selected":current.preferences,"applied":current.profile(),"reason":current.reason});
             if self.sampled.elapsed() >= Duration::from_secs(1) {
@@ -397,8 +434,7 @@ impl<'a> Playback<'a> {
             }
         } else if !self.initialized {
             self.initialized = true;
-            if let Some(target) = Target::select(VideoPreferences::default(), &self.available, None)
-            {
+            if let Some(target) = Target::select(VideoPreferences::default(), &automatic, None) {
                 self.begin(target).await?;
             } else {
                 self.ack(false)?;
@@ -468,7 +504,7 @@ mod tests {
                 .signal(Signal::Capabilities(a.available()), true)
                 .await?;
             let stream = Uuid::new_v4();
-            sender.command(Command::Share(Some(stream)))?;
+            sender.command(Command::Share(Some(stream), true))?;
             viewer.signal(next(&mut arx).await, true).await?;
             sender.tick(&mut json!({})).await?;
             viewer.signal(next(&mut arx).await, true).await?;

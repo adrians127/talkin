@@ -1,5 +1,6 @@
 mod playback;
 use super::*;
+use crate::recovery::{low, Recovery, Scope};
 use anyhow::bail;
 use playback::{Command, Playback};
 use serde_json::Value;
@@ -141,7 +142,7 @@ async fn drive(
         tokio::select! {
             command = commands.recv() => {
                 let command = command.context("closed")?;
-                if let Command::Share(stream) = &command {
+                if let Command::Share(stream,_) = &command {
                     sender = SenderStats { stream: *stream, ..Default::default() };
                 }
                 video.command(command)?;
@@ -301,6 +302,8 @@ pub(super) async fn run(
     let mut stats = Instant::now();
     let mut stream = None;
     let mut listeners = 0;
+    let mut recovery = Recovery::default();
+    let mut request_low = false;
     loop {
         let old = profile(&state);
         let was_sharing = state.sharing;
@@ -314,7 +317,8 @@ pub(super) async fn run(
                 };
                 let (video_tx, video_rx) = mpsc::channel(8);
                 if stream.is_some() {
-                    video_tx.try_send(Command::Share(stream))?;
+                    video_tx.try_send(Command::Share(stream,capture.as_ref().is_none_or(|c|c.av1)))?;
+                    if let Some(id)=stream.filter(|_|recovery.software()){video_tx.try_send(Command::Software(id))?;}
                 }
                 let Ok((connection,send)) = Connection::open(
                     engine, &link, other, render.clone(), &state, video_tx
@@ -334,6 +338,18 @@ pub(super) async fn run(
                 peers.remove(&other);
             }
             command = commands.recv() => match command.context("closed")? {
+                Control::Decide(token,allow)=>{
+                    match recovery.decide(&token,allow){
+                        Some(Scope::Send(id)) if stream==Some(id)=>{
+                            if allow{
+                                for peer in peers.values(){let _=peer.commands.try_send(Command::Software(id));}
+                            }else{capture=None;}
+                        }
+                        Some(Scope::Receive(_, _))=>request_low=allow,
+                        _=>{}
+                    }
+                }
+                Control::Video(_,_) if recovery.software()||recovery.denied()=>state.error=Some("quality".into()),
                 Control::Video(stream, prefs) => {
                     if let Some(c) = peers.values().find(|c| c.visible.load(Ordering::Acquire)) {
                         if c.commands.try_send(Command::Select(stream, prefs)).is_err() {
@@ -438,12 +454,71 @@ pub(super) async fn run(
                 if !state.sharing {
                     c.peer.sharing(false);
                 }
-                if c.commands.try_send(Command::Share(stream)).is_err() {
+                if c.commands
+                    .try_send(Command::Share(
+                        stream,
+                        capture.as_ref().is_none_or(|c| c.av1),
+                    ))
+                    .is_err()
+                {
                     c.peer.close();
                 }
             }
         }
         state.playback = presenter.and_then(|id| peers.get(&id)?.remote.borrow().playback.clone());
+        if cfg!(windows) {
+            let mut ssrc = None;
+            let mut low_ready = false;
+            let scope = stream.map(Scope::Send).or_else(|| {
+                let other = presenter?;
+                let view = state.playback.as_ref()?;
+                let peer = peers.get(&other)?;
+                ssrc = peer.peer.video_ssrc();
+                low_ready = !view.pending
+                    && !view.failed
+                    && view.applied.is_some_and(|p| {
+                        p.codec == VideoCodec::H264 && p.height <= 1080 && p.fps <= 30
+                    });
+                Some(Scope::Receive(other, view.stream.parse().ok()?))
+            });
+            let failures = media.as_ref().map_or(0, Media::video_status);
+            let failed = match scope {
+                Some(Scope::Send(_)) => {
+                    capture.as_ref().is_some_and(Capture::failed) || failures & 1 != 0
+                }
+                Some(Scope::Receive(_, _)) => failures & 2 != 0,
+                None => false,
+            };
+            if let Some((send, receive, ssrc)) = recovery.update(scope, ssrc, low_ready, failed) {
+                if let Some(m) = &media {
+                    m.mode(send, receive, ssrc);
+                }
+                if send == 8 {
+                    if let Some(c) = &capture {
+                        c.allow_cpu();
+                    }
+                }
+            }
+            if !recovery.software() {
+                request_low = false;
+            }
+            if let Some(Scope::Receive(other, id)) = scope {
+                if request_low
+                    && state.playback.as_ref().is_some_and(|p| !p.pending)
+                    && peers[&other]
+                        .commands
+                        .try_send(Command::Select(id, low()))
+                        .is_ok()
+                {
+                    request_low = false;
+                }
+            }
+            if recovery.denied() {
+                state.receiving = false;
+                state.error = Some("quality".into());
+            }
+            state.recovery = recovery.pending();
+        }
         state.participants.truncate(1);
         let me = &mut state.participants[0];
         me.muted = state.muted || state.microphone == Microphone::Unavailable;

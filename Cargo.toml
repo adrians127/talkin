@@ -14,3 +14,7 @@ debug = 0
 
 [profile.release]
 strip = "debuginfo"
+
+[patch.crates-io]
+libwebrtc = { path = "vendor/libwebrtc" }
+webrtc-sys = { path = "vendor/webrtc-sys" }

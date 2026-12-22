@@ -8,6 +8,8 @@ use std::sync::{
 pub(super) struct Sink {
     pub source: NativeVideoSource,
     pub height: AtomicU16,
+    #[cfg(windows)]
+    pub view: Mutex<Option<View>>,
 }
 
 #[derive(Default, Clone)]
@@ -62,4 +64,57 @@ fn bounds_without_upscaling() {
     assert_eq!(fit(1920, 1080, 1440), None);
     assert_eq!(fit(2560, 1440, 1080), Some((1920, 1080)));
     assert_eq!(fit(2560, 1080, 720), Some((1280, 540)));
+}
+
+#[cfg(windows)]
+pub(super) struct View {
+    id: u64,
+    profile: VideoProfile,
+    next: std::time::Instant,
+}
+#[cfg(windows)]
+impl Sink {
+    pub fn configure(&self, profile: Option<VideoProfile>) {
+        static ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let mut view = self.view.lock().unwrap();
+        if view.as_ref().map(|v| v.profile) != profile {
+            *view = profile.map(|profile| View {
+                id: ID.fetch_add(1, Ordering::Relaxed),
+                profile,
+                next: std::time::Instant::now(),
+            });
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Fanout {
+    // The WGC thread owns the encoders. Skip early frames before doing GPU work.
+    pub fn for_each_view(
+        &self,
+        mut visit: impl FnMut(u64, VideoProfile, bool, &NativeVideoSource),
+    ) {
+        let sinks: Vec<_> = self
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(Weak::upgrade)
+            .collect();
+        let now = std::time::Instant::now();
+        for sink in sinks {
+            let (id, profile, submit) = {
+                let mut lock = sink.view.lock().unwrap();
+                let Some(view) = lock.as_mut() else { continue };
+                let period =
+                    std::time::Duration::from_secs_f64(1. / f64::from(view.profile.fps.max(1)));
+                let submit = now + period / 4 >= view.next;
+                if submit {
+                    view.next = (view.next + period).max(now);
+                }
+                (view.id, view.profile, submit)
+            };
+            visit(id, profile, submit, &sink.source);
+        }
+    }
 }

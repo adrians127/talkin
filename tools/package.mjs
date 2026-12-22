@@ -22,11 +22,13 @@ if (process.platform === "darwin" && process.arch === "arm64") {
   pnpm("build");
   mkdirSync("target/release/bundle", { recursive: true });
   run(
-    "powershell.exe",
-    "-NoProfile",
-    "-NonInteractive",
-    "-Command",
-    "Compress-Archive -LiteralPath 'target/release/talkin.exe' -DestinationPath 'target/release/bundle/talkin-win-x64.zip' -Force -ErrorAction Stop",
+    "tar.exe",
+    "-a",
+    "-cf",
+    "target/release/bundle/talkin-win-x64.zip",
+    "-C",
+    "target/release",
+    "talkin.exe",
   );
 } else {
   throw new Error("Package on Apple Silicon or Windows x64.");

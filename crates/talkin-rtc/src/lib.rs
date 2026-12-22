@@ -4,7 +4,8 @@
 mod fanout;
 pub use fanout::Fanout;
 use std::sync::{atomic::Ordering, Arc};
-use talkin_network::{VideoCodec, VideoProfile};
+pub use talkin_network::VideoCodec;
+use talkin_network::VideoProfile;
 mod metrics;
 mod negotiation;
 
@@ -47,6 +48,15 @@ pub struct Media {
     devices: Devices,
 }
 
+#[cfg(windows)]
+fn video_source() -> NativeVideoSource {
+    NativeVideoSource::new_encoded(VideoResolution {
+        width: 2560,
+        height: 1440,
+    })
+}
+
+#[cfg(not(windows))]
 fn video_source() -> NativeVideoSource {
     let source = NativeVideoSource::new(
         VideoResolution {
@@ -80,6 +90,12 @@ impl Media {
         })
     }
 
+    pub fn mode(&self, send: u8, receive: u8, ssrc: u32) {
+        self.devices.0.video_mode(send, receive, ssrc);
+    }
+    pub fn video_status(&self) -> u32 {
+        self.devices.0.video_status()
+    }
     pub fn source(&self) -> Fanout {
         self.source.clone()
     }
@@ -184,6 +200,8 @@ impl Peer {
             sink: Arc::new(fanout::Sink {
                 source,
                 height: 0.into(),
+                #[cfg(windows)]
+                view: Default::default(),
             }),
             codecs: negotiation::video_codecs(factory),
             renderer,
@@ -258,6 +276,8 @@ impl Peer {
             encoding.max_framerate = Some(profile.fps.into());
         }
         sender.set_parameters(params)?;
+        #[cfg(windows)]
+        self.sink.configure(Some(profile));
         self.sink.height.store(profile.height, Ordering::Release);
         Ok(())
     }
@@ -279,6 +299,8 @@ impl Peer {
     }
     pub fn sharing(&self, enabled: bool) {
         if !enabled {
+            #[cfg(windows)]
+            self.sink.configure(None);
             self.sink.height.store(0, Ordering::Release);
         }
         self.screen.set_enabled(enabled);
@@ -407,6 +429,22 @@ impl Peer {
             self.pc.set_local_description(local).await?;
         }
         Ok(())
+    }
+
+    // Restrict the shared decoder factory to the selected presenter's
+    // primary video SSRC, never a repair or audio stream.
+    pub fn video_ssrc(&self) -> Option<u32> {
+        let desc = self.pc.current_remote_description()?.to_string();
+        desc.split("m=")
+            .find(|m| m.starts_with("video "))?
+            .lines()
+            .find_map(|line| {
+                line.strip_prefix("a=ssrc:")?
+                    .split_whitespace()
+                    .next()?
+                    .parse()
+                    .ok()
+            })
     }
 
     pub fn negotiated(&self) -> Option<VideoCodec> {
