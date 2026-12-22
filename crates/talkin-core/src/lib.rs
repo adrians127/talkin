@@ -1,6 +1,7 @@
 //! Session owns consent and room lifetime. A new task and watch channel per
 //! approved attachment isolate late media callbacks from subsequent rooms.
 mod contracts;
+mod recovery;
 mod room;
 mod trial;
 mod video;
@@ -21,6 +22,7 @@ use uuid::Uuid;
 
 pub enum Control {
     Mute(bool),
+    Decide(String, bool),
     Video(Uuid, VideoPreferences),
     Share(Option<u64>),
     Retry,

@@ -10,6 +10,6 @@ export type VideoCodec = "Auto" | "Av1" | "Vp9" | "H264" | "H265";
 export type VideoPreferences = { quality: VideoQuality, codec: VideoCodec, };
 export type VideoProfile = { height: number, fps: number, codec: VideoCodec, };
 export type VideoPlaybackState = { stream: string, preferences: VideoPreferences, available: Array<VideoCodec>, applied: VideoProfile | null, pending: boolean, failed: boolean, width: number, height: number, fps: number | null, codec: VideoCodec | null, };
-export type Snapshot = { status: Status, networks: Array<Network>, network: Network | null, settings: Settings, participants: Array<Participant>, presenter: string | null, error: string | null, microphone: Microphone, muted: boolean, preparing: boolean, sharing: boolean, receiving: boolean, source: [number, number] | null, playback: VideoPlaybackState | null, stats: Array<string>, samples: number, };
+export type Snapshot = { status: Status, networks: Array<Network>, network: Network | null, settings: Settings, participants: Array<Participant>, presenter: string | null, error: string | null, microphone: Microphone, muted: boolean, preparing: boolean, sharing: boolean, receiving: boolean, source: [number, number] | null, recovery: string | null, playback: VideoPlaybackState | null, stats: Array<string>, samples: number, };
 export type Network = { token: string, name: string, remember: boolean, };
 export type Monitor = { id: string, name: string, };
