@@ -39,6 +39,7 @@ pub(crate) fn configure(
     // add_track allows the answering peer to reuse its existing transceivers.
     let voice = pc.add_track(microphone.clone().into(), &["talkin"])?;
     let video = pc.add_track(screen.clone().into(), &["talkin"])?;
+    #[cfg(not(windows))]
     video.set_video_encoder_backend(VideoEncoderBackend::Hardware);
     let mut params = voice.parameters();
     for encoding in &mut params.encodings {

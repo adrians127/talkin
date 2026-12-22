@@ -2010,8 +2010,6 @@ dependencies = [
 [[package]]
 name = "libwebrtc"
 version = "0.5.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1c96c487c894536a351d3d87f70402143baec30796b5050a730eb468ac044f20"
 dependencies = [
  "cxx",
  "jni",
@@ -3629,6 +3627,7 @@ name = "talkin-rtc"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "cc",
  "futures-util",
  "libwebrtc",
  "serde_json",
@@ -4615,8 +4614,6 @@ dependencies = [
 [[package]]
 name = "webrtc-sys"
 version = "0.4.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4e73ad7421bc6a3da3173936701d51a14aebad1b2ebd54d52e226a5b67744400"
 dependencies = [
  "cc",
  "cxx",

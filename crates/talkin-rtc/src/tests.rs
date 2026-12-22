@@ -37,6 +37,86 @@ async fn probe_1440p120() -> Result<()> {
     Ok(())
 }
 
+#[cfg(windows)]
+struct Pattern(*mut std::ffi::c_void);
+#[cfg(windows)]
+impl Pattern {
+    fn new(codec: u8, fps: u32) -> Self {
+        extern "C" {
+            fn tk_pattern(codec: i32, fps: u32) -> *mut std::ffi::c_void;
+        }
+        // SAFETY: this test owns the returned pattern until Drop.
+        let p = unsafe { tk_pattern(codec.into(), fps) };
+        assert!(!p.is_null());
+        Self(p)
+    }
+    fn push(&self, source: &NativeVideoSource, codec: u8, low: bool) {
+        use libwebrtc::video_frame::{EncodedFrameType, EncodedVideoCodec, EncodedVideoFrame};
+        extern "C" {
+            fn tk_pattern_frame(
+                p: *mut std::ffi::c_void,
+                key: bool,
+                rate: u32,
+                data: *mut *const u8,
+                len: *mut u32,
+            ) -> i32;
+        }
+        let (mut data, mut len) = (std::ptr::null(), 0);
+        let rate = source
+            .take_rate_control_request()
+            .map_or(0, |r| r.target_bitrate_bps as u32);
+        // SAFETY: one synchronous writer. The payload is copied before the next call.
+        let k = unsafe {
+            tk_pattern_frame(
+                self.0,
+                source.take_keyframe_request(),
+                rate,
+                &mut data,
+                &mut len,
+            )
+        };
+        assert!(k > 0 && len > 0);
+        // SAFETY: the encoder holds len initialized bytes until the next encode.
+        let payload = unsafe { std::slice::from_raw_parts(data, len as usize) };
+        source.capture_encoded_frame(&EncodedVideoFrame {
+            codec: match codec {
+                1 => EncodedVideoCodec::H264,
+                2 => EncodedVideoCodec::H265,
+                _ => EncodedVideoCodec::AV1,
+            },
+            payload,
+            timestamp_us: 0,
+            frame_type: if k == 2 {
+                EncodedFrameType::Key
+            } else {
+                EncodedFrameType::Delta
+            },
+            resolution: if low {
+                VideoResolution {
+                    width: 1920,
+                    height: 1080,
+                }
+            } else {
+                VideoResolution {
+                    width: 2560,
+                    height: 1440,
+                }
+            },
+            frame_metadata: None,
+        });
+    }
+}
+#[cfg(windows)]
+impl Drop for Pattern {
+    fn drop(&mut self) {
+        extern "C" {
+            fn tk_pattern_free(p: *mut std::ffi::c_void);
+        }
+        // SAFETY: sole owner on the creating thread.
+        unsafe { tk_pattern_free(self.0) }
+    }
+}
+
 async fn loopback(
     ptime: u16,
     width: u32,
@@ -111,10 +191,32 @@ async fn loopback(
     } else {
         codec
     };
+    #[cfg(windows)]
+    let requested = if width < 1920 {
+        VideoCodec::H264
+    } else {
+        requested
+    };
     if !a.available().contains(&requested) {
         println!("{requested:?} unavailable");
         return Ok(());
     }
+    #[cfg(windows)]
+    let pattern = if width >= 1920 {
+        a_factory.video_mode(7, 0, 0);
+        b_factory.video_mode(0, 7, b.video_ssrc().context("missing remote screen SSRC")?);
+        let mode = match requested {
+            VideoCodec::Av1 => 4,
+            VideoCodec::H265 => 2,
+            _ => 1,
+        };
+        Some((Pattern::new(mode, fps.into()), mode))
+    } else {
+        // Explicit software fixture keeps the fast suite independent of hardware.
+        a_factory.video_mode(8, 0, 0);
+        b_factory.video_mode(0, 8, b.video_ssrc().context("missing remote screen SSRC")?);
+        None
+    };
     let switch_at = if ptime == 20 { 30 } else { 0 };
     a.quality(
         VideoProfile {
@@ -169,6 +271,10 @@ async fn loopback(
                 audio_frames+=1;
             }
             _ = video_clock.tick() => {
+                #[cfg(windows)]
+                if let Some((p,mode))=&pattern{p.push(&a.source(),*mode,false);}
+                else{a.source().capture_frame(&frames[frame_index%frames.len()]);}
+                #[cfg(not(windows))]
                 a.source().capture_frame(&frames[frame_index%frames.len()]);
                 frame_index+=1;
             }
@@ -187,6 +293,12 @@ async fn loopback(
             .and_then(VideoCodec::from_mime),
         Some(requested)
     );
+    #[cfg(windows)]
+    if pattern.is_some() {
+        assert_eq!(sent["videoOut"]["implementation"], "NVENC");
+        assert_eq!(received["videoIn"]["implementation"], "NVDEC");
+        assert_eq!(b_factory.video_status() & 16, 0);
+    }
     for report in [&sent, &received] {
         // This is the exact metrics object stored by the local trial exporter.
         let exported = report.to_string();
@@ -231,6 +343,8 @@ async fn mesh() -> Result<()> {
     );
     for next in 0..7 {
         let factory = PeerConnectionFactory::with_zero_playout_delay();
+        #[cfg(windows)]
+        factory.video_mode(8, 8, 0);
         let source = NativeAudioSource::new(AudioSourceOptions::default(), 48000, 1, 20);
         let track = factory.create_audio_track("microphone", source.clone());
         nodes.push((factory, source, track, video_source()));
@@ -242,6 +356,10 @@ async fn mesh() -> Result<()> {
             };
             let a = build(i, left.tx.clone())?;
             let b = build(next, right.tx.clone())?;
+            #[cfg(windows)]
+            for peer in [&a, &b] {
+                peer.prefer(VideoCodec::H264)?;
+            }
             a.transmit(false)?;
             b.transmit(false)?;
             a.offer().await?;
