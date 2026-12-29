@@ -129,9 +129,16 @@ impl Session {
         fs::rename(temp, &self.path)?;
         Ok(())
     }
-    fn persist_hints(&mut self, changed: bool, now: Instant) {
-        if changed {
-            self.pending_save.get_or_insert(now);
+    fn persist_hints(&mut self, now: Instant) {
+        if let (Some(index), Some(call)) = (self.selected, &mut self.call) {
+            while let Ok(ip) = call.verified.try_recv() {
+                if self
+                    .prefs
+                    .remember(&self.candidates[index], ip, known::now())
+                {
+                    self.pending_save.get_or_insert(now);
+                }
+            }
         }
         if self.pending_save.is_some_and(|due| now >= due) {
             // A transient write failure must never tear down a live room.
@@ -260,6 +267,9 @@ impl Session {
         suspended: bool,
         renderer: impl FnOnce() -> F,
     ) {
+        // Drain the old room under its own network identity before detaching.
+        // Pending local writes can finish even while the machine is offline.
+        self.persist_hints(Instant::now());
         if suspended {
             self.leave().await;
             return;
@@ -271,15 +281,6 @@ impl Session {
         };
         self.reconcile(found).await;
         let Some(index) = self.selected else { return };
-        let mut changed = false;
-        if let Some(call) = &mut self.call {
-            while let Ok(ip) = call.verified.try_recv() {
-                changed |= self
-                    .prefs
-                    .remember(&self.candidates[index], ip, known::now());
-            }
-        }
-        self.persist_hints(changed, Instant::now());
         if self.call.as_ref().is_some_and(|c| c.task.is_finished()) {
             self.call = None;
             self.status = Status::Reconnecting;
@@ -420,24 +421,37 @@ mod tests {
         fs::remove_file(path).unwrap();
     }
 
-    #[test]
-    fn failed_hint_save_retries_without_another_connection() {
+    #[tokio::test]
+    async fn failed_hint_save_retries_even_after_losing_the_network() {
         let path = std::env::temp_dir().join(format!("talkin-{}.json", Uuid::new_v4()));
         let mut session = Session::load(path.clone());
         let lan = candidate(Some("a"));
         let ip = "192.168.1.2".parse().unwrap();
         session.prefs.trusted.insert("a".into());
-        assert!(session.prefs.remember(&lan, ip, 1));
+        session.reconcile(vec![lan.clone()]).await;
+        let (sender, verified) = mpsc::channel(1);
+        sender.try_send(ip).unwrap();
+        session.call = Some(Call {
+            verified,
+            state: watch::channel(Snapshot::default()).1,
+            commands: mpsc::channel(1).0,
+            task: tokio::spawn(std::future::pending()),
+        });
         let now = Instant::now();
         let temp = path.with_extension("tmp");
         fs::create_dir(&temp).unwrap();
-        session.persist_hints(true, now);
+        session.persist_hints(now);
         fs::remove_dir(temp).unwrap();
-        session.persist_hints(false, now + Duration::from_secs(29));
+        session.reconcile(vec![]).await;
+        assert!(session.selected.is_none());
+        session.persist_hints(now + Duration::from_secs(29));
         assert!(!path.exists());
-        session.persist_hints(false, now + Duration::from_secs(30));
+        session.persist_hints(now + Duration::from_secs(30));
         assert!(session.pending_save.is_none());
-        assert_eq!(Session::load(path.clone()).prefs.hints(&lan, 2), vec![ip]);
+        assert_eq!(
+            Session::load(path.clone()).prefs.hints(&lan, known::now()),
+            vec![ip]
+        );
         fs::remove_file(path).unwrap();
     }
     #[test]
