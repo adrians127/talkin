@@ -1,4 +1,4 @@
-use crate::{policy, Signal, CONNECT_TIMEOUT};
+use crate::{discovery::Validate, policy, Signal, CONNECT_TIMEOUT};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::io;
 use std::net::Ipv4Addr;
@@ -47,19 +47,23 @@ async fn write<T: Serialize>(
 }
 
 pub(crate) async fn handshake(stream: &mut TcpStream, id: uuid::Uuid) -> io::Result<uuid::Uuid> {
-    exchange(stream, id, false).await
+    exchange(stream, id, None).await
 }
 
 /// A remembered address may now belong to a different service. Wait for a
 /// valid Talkin greeting before writing anything to a speculative connection.
-pub(crate) async fn reconnect(stream: &mut TcpStream, id: uuid::Uuid) -> io::Result<uuid::Uuid> {
-    exchange(stream, id, true).await
+pub(crate) async fn reconnect(
+    stream: &mut TcpStream,
+    id: uuid::Uuid,
+    validate: &Validate,
+) -> io::Result<uuid::Uuid> {
+    exchange(stream, id, Some(validate)).await
 }
 
 async fn exchange(
     stream: &mut TcpStream,
     id: uuid::Uuid,
-    read_first: bool,
+    read_first: Option<&Validate>,
 ) -> io::Result<uuid::Uuid> {
     stream.set_nodelay(true)?;
     timeout(CONNECT_TIMEOUT, async {
@@ -67,14 +71,15 @@ async fn exchange(
             talkin: VERSION,
             id,
         };
-        if !read_first {
+        if read_first.is_none() {
             write(stream, &hello).await?;
         }
         let peer = read::<Hello>(stream).await?;
         if peer.talkin != VERSION || peer.id == id || peer.id.is_nil() {
             return Err(invalid("Incompatible talkin version"));
         }
-        if read_first {
+        if let Some(validate) = read_first {
+            validate()?;
             write(stream, &hello).await?;
         }
         Ok(peer.id)
@@ -149,7 +154,9 @@ mod tests {
             },
         )
         .await?;
-        assert!(reconnect(&mut client, uuid::Uuid::new_v4()).await.is_err());
+        assert!(reconnect(&mut client, uuid::Uuid::new_v4(), &|| Ok(()))
+            .await
+            .is_err());
         drop(client);
         assert_eq!(host.read(&mut [0; 1]).await?, 0);
         Ok(())

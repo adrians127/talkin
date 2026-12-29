@@ -285,12 +285,12 @@ pub(super) async fn run(
     let id = Uuid::new_v4();
     let candidate = network.candidate;
     let local = candidate.lan.ip;
-    let mut discovery = Discovery::open(candidate.lan.clone(), id).await?;
     let approved = move || {
         candidate.generation == talkin_platform::generation()
             && talkin_platform::network(candidate.lan.index)
                 .is_some_and(|(_, key, _)| key == candidate.key)
     };
+    let mut discovery = Discovery::open(candidate.lan, id, approved).await?;
     for ip in network.hints.into_iter().rev() {
         discovery.remember(ip);
     }
@@ -326,7 +326,7 @@ pub(super) async fn run(
         let old = profile(&state);
         let was_sharing = state.sharing;
         tokio::select! {
-            incoming = discovery.next(&active, &approved) => {
+            incoming = discovery.next(&active) => {
                 let (other,link) = incoming?;
                 let Ok(engine) = ensure_media(&mut media) else {
                     state.error = Some("audio".into());

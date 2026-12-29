@@ -89,6 +89,7 @@ pub struct Session {
     call: Option<Call>,
     trial: Trial,
     retry: Instant,
+    pending_save: Option<Instant>,
 }
 
 impl Session {
@@ -118,6 +119,7 @@ impl Session {
             call: None,
             trial: Trial::default(),
             retry: Instant::now(),
+            pending_save: None,
         }
     }
     fn save(&self) -> Result<()> {
@@ -126,6 +128,15 @@ impl Session {
         fs::write(&temp, serde_json::to_vec(&self.prefs)?)?;
         fs::rename(temp, &self.path)?;
         Ok(())
+    }
+    fn persist_hints(&mut self, changed: bool, now: Instant) {
+        if changed {
+            self.pending_save.get_or_insert(now);
+        }
+        if self.pending_save.is_some_and(|due| now >= due) {
+            // A transient write failure must never tear down a live room.
+            self.pending_save = self.save().err().map(|_| now + Duration::from_secs(30));
+        }
     }
     fn name(&self) -> String {
         let nickname = self.prefs.settings.nickname.trim();
@@ -260,18 +271,15 @@ impl Session {
         };
         self.reconcile(found).await;
         let Some(index) = self.selected else { return };
+        let mut changed = false;
         if let Some(call) = &mut self.call {
-            let mut changed = false;
             while let Ok(ip) = call.verified.try_recv() {
                 changed |= self
                     .prefs
                     .remember(&self.candidates[index], ip, known::now());
             }
-            if changed {
-                // A failed hint write must never tear down a live room.
-                let _ = self.save();
-            }
         }
+        self.persist_hints(changed, Instant::now());
         if self.call.as_ref().is_some_and(|c| c.task.is_finished()) {
             self.call = None;
             self.status = Status::Reconnecting;
@@ -409,6 +417,27 @@ mod tests {
         session.prefs.trusted.insert("a".into());
         assert!(session.prefs.hints(&a, 2).is_empty());
         assert_eq!(session.prefs.hints(&b, 2), vec![ip]);
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn failed_hint_save_retries_without_another_connection() {
+        let path = std::env::temp_dir().join(format!("talkin-{}.json", Uuid::new_v4()));
+        let mut session = Session::load(path.clone());
+        let lan = candidate(Some("a"));
+        let ip = "192.168.1.2".parse().unwrap();
+        session.prefs.trusted.insert("a".into());
+        assert!(session.prefs.remember(&lan, ip, 1));
+        let now = Instant::now();
+        let temp = path.with_extension("tmp");
+        fs::create_dir(&temp).unwrap();
+        session.persist_hints(true, now);
+        fs::remove_dir(temp).unwrap();
+        session.persist_hints(false, now + Duration::from_secs(29));
+        assert!(!path.exists());
+        session.persist_hints(false, now + Duration::from_secs(30));
+        assert!(session.pending_save.is_none());
+        assert_eq!(Session::load(path.clone()).prefs.hints(&lan, 2), vec![ip]);
         fs::remove_file(path).unwrap();
     }
     #[test]
