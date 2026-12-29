@@ -18,6 +18,10 @@ Still untested for this version are Windows 11 x64 compilation and runtime, phys
 6. Close, minimize, reopen from tray and relaunch the running app. Test login on trusted and unknown networks, all three languages and both quit paths. Verify process, sockets, devices and tray icon disappear. Lock and unlock, suspend and resume, and unplug and reconnect while sharing. Only voice may automatically return.
 7. Test a single and multiple displays at different DPI. Double-click the native surface, toggle with the button and Escape, move the mouse and check the three-second control timeout. Verify aspect ratio, fully visible controls, and return to the previous window when sharing ends.
 
+## Known peer recovery
+
+On an isolated test LAN, let two updated peers connect once. Restart with multicast and broadcast unavailable, then with UDP 47321 unavailable while allowing TCP 47321 and WebRTC media. Verify one link, bidirectional audio and no further direct retries to the connected peer. Repeat with only one peer retaining the network history and with a third peer already connected. Record the time to reconnect and check retry spacing while a peer is offline. Verify that forgetting the LAN or moving to a different LAN with the same prefix prevents reuse of the old addresses. Repeat on Windows pairs and Windows–Apple Silicon pairs.
+
 ## Capture a local report
 
 Use Settings → Diagnostics → Save report on each computer before quitting. Each export creates a separate `talkin-<platform>-<timestamp>.json` in Downloads. Up to 900 successful samples are retained across rooms in the running process, approximately one per second per connected peer. Elapsed time is relative to room startup. Reports exclude identifiers, raw signaling, recordings and screen contents. Use a fresh launch with two participants for comparable measurements.

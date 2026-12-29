@@ -12,6 +12,8 @@ Open talkin on computers on the same trusted private IPv4 LAN to join one shared
 4. Closing the window keeps the call active. Use the menu bar or tray to restore the window, control the microphone, stop sharing or quit. **Leave call** quits the app. A lock, sleep or lost network ends the session. Rejoining does not restart sharing.
 5. In **Settings**, change your nickname, language, sounds or login startup. **Forget network** leaves the room and removes consent. **Diagnostics** shows live statistics and saves a local JSON report in Downloads. The last 900 samples exclude recordings, images, names and addresses.
 
+After a successful call, talkin remembers up to 16 peer IPv4 addresses locally for each recognized, approved LAN. If discovery misses a peer, talkin automatically tries its last address over UDP and then TCP. Update both computers and connect once to teach them each other's addresses. **Forget network** clears those addresses. If both addresses change, ordinary discovery must work again.
+
 If other users are missing, check both builds, subnet, Wi-Fi client isolation and firewall rules. Allow TCP and UDP port 47321 and dynamic WebRTC UDP on the trusted LAN only. Discovery uses 239.255.47.21 with TTL 1 and subnet broadcast. Never forward these ports to the internet.
 
 ## Windows GPU video
@@ -68,6 +70,7 @@ Run `node tools/verify-macos.mjs target/release/bundle/macos/talkin.app` to chec
 The user confirmed acceptance of the earlier Windows–Mac prototype. The automatic room has its own [hardware validation checklist](docs/testing/hardware-trial.md). The three-second startup and audio latency goals still require measurements. Private trial reports and recordings stay local.
 
 - [Automatic room and network trust](docs/adr/automatic-room.md)
+- [Reconnecting to known LAN peers](docs/adr/known-lan-peers.md)
 - [Native pipeline and decisions](docs/adr/native-media.md)
 - [Historical manual signaling](docs/adr/manual-lan-signaling.md)
 - [M1 and RTX 5080 measurements](docs/testing/rtc-loopback.md)
