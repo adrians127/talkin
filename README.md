@@ -80,4 +80,6 @@ In **Actions → Release → Run workflow**, select **main** and choose the incr
 Starting from `v0.1.0`, **patch** gives `v0.1.1`, **minor** gives `v0.2.0` and **major** gives `v1.0.0`.
 The workflow requires a newer commit than the latest stable release.
 
+If GitHub cannot assign a hosted Mac, Talkin automatically retries the macOS job up to five times. The same run keeps its Windows package and version. Manual reruns count toward the limit. Build errors and manual cancellations stop the release.
+
 After both builds pass verification, GitHub publishes `talkin-macos-arm64.zip` and `talkin-win-x64.zip` with a changelog generated from merged pull requests since the previous release. The tag points to the selected commit. Release versions are applied in CI only. To reproduce a tagged build locally, check out the tag in a clean worktree, install dependencies, run `node tools/release.mjs stamp vX.Y.Z` with that tag, then run `pnpm package`.
