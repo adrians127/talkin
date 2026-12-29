@@ -5,7 +5,8 @@ use anyhow::bail;
 use playback::{Command, Playback};
 use serde_json::Value;
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, HashMap},
+    net::Ipv4Addr,
     sync::atomic::{AtomicBool, Ordering},
 };
 use talkin_network::{Discovery, Link, Signal};
@@ -32,6 +33,7 @@ struct Connection {
     visible: Arc<AtomicBool>,
     peer: Arc<Peer>,
     ip: std::net::Ipv4Addr,
+    remembered: bool,
 }
 impl Connection {
     fn open(
@@ -68,6 +70,7 @@ impl Connection {
                 peer,
                 tx: link.tx.clone(),
                 ip: link.remote,
+                remembered: false,
             },
             send,
         ))
@@ -264,8 +267,14 @@ fn ensure_media(media: &mut Option<Media>) -> Result<&Media> {
     Ok(media.as_ref().unwrap())
 }
 
+pub(super) struct NetworkState {
+    pub candidate: Candidate,
+    pub hints: Vec<Ipv4Addr>,
+    pub verified: mpsc::Sender<Ipv4Addr>,
+}
+
 pub(super) async fn run(
-    lan: Interface,
+    network: NetworkState,
     name: String,
     muted: bool,
     render: Render,
@@ -274,8 +283,17 @@ pub(super) async fn run(
     trial: Trial,
 ) -> Result<()> {
     let id = Uuid::new_v4();
-    let local = lan.ip;
-    let mut discovery = Discovery::open(lan, id).await?;
+    let candidate = network.candidate;
+    let local = candidate.lan.ip;
+    let mut discovery = Discovery::open(candidate.lan.clone(), id).await?;
+    let approved = move || {
+        candidate.generation == talkin_platform::generation()
+            && talkin_platform::network(candidate.lan.index)
+                .is_some_and(|(_, key, _)| key == candidate.key)
+    };
+    for ip in network.hints.into_iter().rev() {
+        discovery.remember(ip);
+    }
     let mut state = Snapshot {
         muted,
         participants: vec![Participant {
@@ -289,7 +307,7 @@ pub(super) async fn run(
     };
     let mut media = None;
     let mut peers: BTreeMap<Uuid, Connection> = BTreeMap::new();
-    let mut active = HashSet::new();
+    let mut active = HashMap::new();
     let mut workers = JoinSet::new();
     let mut permission: JoinSet<bool> = JoinSet::new();
     let mut capture: Option<Capture> = None;
@@ -308,7 +326,7 @@ pub(super) async fn run(
         let old = profile(&state);
         let was_sharing = state.sharing;
         tokio::select! {
-            incoming = discovery.next(&active) => {
+            incoming = discovery.next(&active, &approved) => {
                 let (other,link) = incoming?;
                 let Ok(engine) = ensure_media(&mut media) else {
                     state.error = Some("audio".into());
@@ -325,7 +343,7 @@ pub(super) async fn run(
                 ) else { continue };
                 let peer = connection.peer.clone();
                 peers.insert(other,connection);
-                active.insert(other);
+                active.insert(other,link.remote);
                 workers.spawn(async move {
                     let _ = drive(local,link,peer,id<other,send,video_rx).await;
                     other
@@ -335,7 +353,9 @@ pub(super) async fn run(
             Some(done) = workers.join_next(), if !workers.is_empty() => {
                 let other = done?;
                 active.remove(&other);
-                peers.remove(&other);
+                if let Some(peer) = peers.remove(&other) {
+                    if peer.remembered { discovery.disconnected(peer.ip); }
+                }
             }
             command = commands.recv() => match command.context("closed")? {
                 Control::Decide(token,allow)=>{
@@ -531,7 +551,7 @@ pub(super) async fn run(
             state.stats.clear();
         }
 
-        for (&other, c) in &peers {
+        for (&other, c) in &mut peers {
             c.visible.store(presenter == Some(other), Ordering::Release);
             let remote = c.remote.borrow();
             let mut person = remote.person.clone();
@@ -541,8 +561,9 @@ pub(super) async fn run(
                 .as_ref()
                 .filter(|(id, _)| Some(*id) == stream && person.connected)
                 .map(|(_, video)| video.clone());
-            if person.connected {
+            if person.connected && !c.remembered {
                 discovery.connected(c.ip);
+                c.remembered = network.verified.try_send(c.ip).is_ok();
             }
             state.participants.push(person);
             if sample && !remote.report.is_null() {

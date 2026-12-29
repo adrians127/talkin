@@ -56,7 +56,7 @@ pub enum Signal {
 }
 
 mod discovery;
-pub use discovery::Discovery;
+pub use discovery::{Discovery, MAX_KNOWN_PEERS};
 mod lan;
 mod policy;
 mod wire;

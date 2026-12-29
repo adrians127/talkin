@@ -47,19 +47,35 @@ async fn write<T: Serialize>(
 }
 
 pub(crate) async fn handshake(stream: &mut TcpStream, id: uuid::Uuid) -> io::Result<uuid::Uuid> {
+    exchange(stream, id, false).await
+}
+
+/// A remembered address may now belong to a different service. Wait for a
+/// valid Talkin greeting before writing anything to a speculative connection.
+pub(crate) async fn reconnect(stream: &mut TcpStream, id: uuid::Uuid) -> io::Result<uuid::Uuid> {
+    exchange(stream, id, true).await
+}
+
+async fn exchange(
+    stream: &mut TcpStream,
+    id: uuid::Uuid,
+    read_first: bool,
+) -> io::Result<uuid::Uuid> {
     stream.set_nodelay(true)?;
     timeout(CONNECT_TIMEOUT, async {
-        write(
-            stream,
-            &Hello {
-                talkin: VERSION,
-                id,
-            },
-        )
-        .await?;
+        let hello = Hello {
+            talkin: VERSION,
+            id,
+        };
+        if !read_first {
+            write(stream, &hello).await?;
+        }
         let peer = read::<Hello>(stream).await?;
         if peer.talkin != VERSION || peer.id == id || peer.id.is_nil() {
             return Err(invalid("Incompatible talkin version"));
+        }
+        if read_first {
+            write(stream, &hello).await?;
         }
         Ok(peer.id)
     })
@@ -119,6 +135,25 @@ mod tests {
     use super::*;
     use tokio::io::duplex;
     use tokio::net::TcpListener;
+
+    #[tokio::test]
+    async fn stale_hint_gets_no_tcp_payload_before_a_compatible_hello() -> io::Result<()> {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+        let mut client = TcpStream::connect(listener.local_addr()?).await?;
+        let (mut host, _) = listener.accept().await?;
+        write(
+            &mut host,
+            &Hello {
+                talkin: 2,
+                id: uuid::Uuid::new_v4(),
+            },
+        )
+        .await?;
+        assert!(reconnect(&mut client, uuid::Uuid::new_v4()).await.is_err());
+        drop(client);
+        assert_eq!(host.read(&mut [0; 1]).await?, 0);
+        Ok(())
+    }
 
     #[tokio::test]
     async fn malformed_and_oversized_frames_fail_before_delivery() {

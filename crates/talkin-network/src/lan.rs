@@ -32,7 +32,7 @@ impl Interface {
         (first..=last).contains(&host) && (self.prefix == 31 || (host != first && host != last))
     }
 
-    pub(crate) fn includes_peer(&self, remote: Ipv4Addr) -> bool {
+    pub fn includes_peer(&self, remote: Ipv4Addr) -> bool {
         remote != self.ip && private_range(remote) && self.usable(remote)
     }
 

@@ -15,6 +15,46 @@ use tokio::{
 use uuid::Uuid;
 
 const GROUP: Ipv4Addr = Ipv4Addr::new(239, 255, 47, 21);
+pub const MAX_KNOWN_PEERS: usize = 16;
+const INITIAL_WAIT: Duration = Duration::from_secs(2);
+const MAX_WAIT: Duration = Duration::from_secs(60);
+
+struct Hint {
+    ip: Ipv4Addr,
+    next: Instant,
+    wait: Duration,
+}
+
+impl Hint {
+    fn new(ip: Ipv4Addr, now: Instant) -> Self {
+        Self {
+            ip,
+            next: now + INITIAL_WAIT,
+            wait: INITIAL_WAIT,
+        }
+    }
+
+    fn advance(&mut self, now: Instant) -> bool {
+        let tcp = self.wait > INITIAL_WAIT;
+        self.next = now + self.wait;
+        self.wait = (self.wait * 2).min(MAX_WAIT);
+        tcp
+    }
+
+    fn due(
+        &self,
+        now: Instant,
+        active: &Active,
+        busy: &HashSet<Ipv4Addr>,
+        probing: &HashSet<Ipv4Addr>,
+    ) -> bool {
+        self.next <= now
+            && !active.values().any(|ip| *ip == self.ip)
+            && !busy.contains(&self.ip)
+            && !probing.contains(&self.ip)
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Beacon {
@@ -77,7 +117,12 @@ impl Attempt {
     }
 }
 
-type Pending = (Ipv4Addr, io::Result<(Uuid, TcpStream)>);
+enum Origin {
+    Discovery,
+    Hint,
+}
+type Pending = (Origin, Ipv4Addr, io::Result<(Uuid, TcpStream)>);
+type Active = HashMap<Uuid, Ipv4Addr>;
 pub struct Discovery {
     lan: Interface,
     id: Uuid,
@@ -89,6 +134,8 @@ pub struct Discovery {
     multicast: bool,
     fallback: Instant,
     pending: JoinSet<Pending>,
+    hints: Vec<Hint>,
+    probing: HashSet<Ipv4Addr>,
     attempts: HashMap<Ipv4Addr, Attempt>,
     busy: HashSet<Ipv4Addr>,
     reply: Instant,
@@ -129,6 +176,8 @@ impl Discovery {
             multicast,
             fallback: now,
             pending: JoinSet::new(),
+            hints: Vec::new(),
+            probing: HashSet::new(),
             attempts: HashMap::new(),
             busy: HashSet::new(),
             reply: now,
@@ -152,6 +201,61 @@ impl Discovery {
 
     pub fn connected(&mut self, ip: Ipv4Addr) {
         self.attempts.remove(&ip);
+        self.remember(ip);
+    }
+
+    pub fn remember(&mut self, ip: Ipv4Addr) {
+        if !self.lan.includes_peer(ip) {
+            return;
+        }
+        self.hints.retain(|hint| hint.ip != ip);
+        self.hints.insert(0, Hint::new(ip, Instant::now()));
+        self.hints.truncate(MAX_KNOWN_PEERS);
+    }
+
+    pub fn disconnected(&mut self, ip: Ipv4Addr) {
+        if let Some(hint) = self.hints.iter_mut().find(|h| h.ip == ip) {
+            *hint = Hint::new(ip, Instant::now());
+        }
+    }
+
+    fn retry_missing(
+        &mut self,
+        active: &Active,
+        now: Instant,
+        approved: impl Fn() -> bool,
+    ) -> io::Result<()> {
+        // Check a few addresses per tick, leaving room for ordinary handshakes.
+        let mut due: Vec<_> = self
+            .hints
+            .iter_mut()
+            .filter(|h| h.due(now, active, &self.busy, &self.probing))
+            .collect();
+        if due.is_empty() {
+            return Ok(());
+        }
+        if !approved() {
+            return Err(io::Error::other("LAN approval changed"));
+        }
+        self.lan.check()?;
+        due.sort_by_key(|h| h.next);
+        let targets: Vec<_> = due
+            .into_iter()
+            .take(4)
+            .map(|h| (h.ip, h.advance(now)))
+            .collect();
+        for (ip, tcp) in targets {
+            // A unicast first beacon also works with older protocol 3 peers.
+            let _ = self.announce(ip, true);
+            if tcp && self.probing.len() < 4 && self.pending.len() < 16 {
+                let local = self.lan.ip;
+                let id = self.id;
+                self.probing.insert(ip);
+                self.pending
+                    .spawn(async move { (Origin::Hint, ip, direct(local, (ip, PORT), id).await) });
+            }
+        }
+        Ok(())
     }
 
     fn announce(&self, dest: Ipv4Addr, first: bool) -> io::Result<()> {
@@ -164,7 +268,11 @@ impl Discovery {
         self.tx.try_send_to(&bytes, (dest, PORT).into()).map(|_| ())
     }
 
-    pub async fn next(&mut self, active: &HashSet<Uuid>) -> io::Result<(Uuid, Link)> {
+    pub async fn next(
+        &mut self,
+        active: &Active,
+        approved: &(impl Fn() -> bool + Clone + Send + Sync + 'static),
+    ) -> io::Result<(Uuid, Link)> {
         let mut bytes = [0; 512];
         let id = self.id;
         loop {
@@ -184,6 +292,7 @@ impl Discovery {
                         let _ = self.announce(self.lan.bounds().1.into(),first);
                         self.fallback = now + Duration::from_secs(10);
                     }
+                    self.retry_missing(active,now,approved)?;
                 }
                 result = self.rx.recv_from(&mut bytes) => {
                     // Oversized datagrams can return WSAEMSGSIZE on Windows.
@@ -197,24 +306,34 @@ impl Discovery {
                         let _ = self.announce(ip,false);
                         self.reply = Instant::now() + Duration::from_millis(30);
                     }
-                    if b.id <= id || active.contains(&b.id) || !self.permit(ip) {continue}
+                    if b.id <= id || active.contains_key(&b.id) || self.probing.contains(&ip) || !self.permit(ip) {continue}
                     let local = self.lan.ip;
                     self.pending.spawn(async move {
-                        let result = dial(local,ip,id,b.id).await;
-                        (ip,result)
+                        let result = dial(local,(ip,PORT),id,b.id).await;
+                        (Origin::Discovery,ip,result)
                     });
                 }
                 result = self.listener.accept() => {
                     let (stream,addr) = result?;
                     let IpAddr::V4(ip) = addr.ip() else {continue};
-                    if !self.permit(ip) {continue}
-                    self.pending.spawn(async move { (ip,accept(stream,id).await) });
+                    if active.values().any(|addr| *addr == ip) || !self.permit(ip) {continue}
+                    let lan = self.lan.clone();
+                    let probing = self.probing.contains(&ip);
+                    let approved = approved.clone();
+                    let callback = move || {
+                        (!probing && approved() && lan.check().is_ok()).then_some((lan.ip,(ip,PORT)))
+                    };
+                    self.pending.spawn(async move { (Origin::Discovery,ip,accept(stream,id,callback).await) });
                 }
                 Some(done) = self.pending.join_next(), if !self.pending.is_empty() => {
-                    let (ip,result) = done?;
-                    self.busy.remove(&ip);
+                    let (origin,ip,result) = done?;
+                    match origin {
+                        Origin::Hint => self.probing.remove(&ip),
+                        Origin::Discovery => self.busy.remove(&ip),
+                    };
                     if let Ok((remote,stream)) = result {
-                        if active.contains(&remote) {continue}
+                        if active.contains_key(&remote) || active.values().any(|addr| *addr == ip) {continue}
+                        if !approved() {return Err(io::Error::other("LAN approval changed"))}
                         self.lan.check()?;
                         return Ok((remote,attach(stream,self.lan.clone(),ip)))
                     }
@@ -224,24 +343,49 @@ impl Discovery {
     }
 }
 
+type Endpoint = (Ipv4Addr, u16);
+
+async fn connect(local: Ipv4Addr, endpoint: Endpoint) -> io::Result<TcpStream> {
+    let sock = TcpSocket::new_v4()?;
+    sock.bind((local, 0).into())?;
+    timeout(CONNECT_TIMEOUT, sock.connect(endpoint.into())).await?
+}
+
+async fn direct(local: Ipv4Addr, endpoint: Endpoint, id: Uuid) -> io::Result<(Uuid, TcpStream)> {
+    let mut stream = connect(local, endpoint).await?;
+    let remote = wire::reconnect(&mut stream, id).await?;
+    if remote < id {
+        return Err(io::Error::other("Waiting for lower session to dial"));
+    }
+    Ok((remote, stream))
+}
+
 async fn dial(
     local: Ipv4Addr,
-    ip: Ipv4Addr,
+    endpoint: Endpoint,
     id: Uuid,
     expected: Uuid,
 ) -> io::Result<(Uuid, TcpStream)> {
-    let sock = TcpSocket::new_v4()?;
-    sock.bind((local, 0).into())?;
-    let mut stream = timeout(CONNECT_TIMEOUT, sock.connect((ip, PORT).into())).await??;
-    if wire::handshake(&mut stream, id).await? != expected {
+    let (remote, stream) = direct(local, endpoint, id).await?;
+    if remote != expected {
         return Err(io::Error::other("Session changed"));
     }
     Ok((expected, stream))
 }
 
-async fn accept(mut stream: TcpStream, id: Uuid) -> io::Result<(Uuid, TcpStream)> {
+async fn accept(
+    mut stream: TcpStream,
+    id: Uuid,
+    callback: impl FnOnce() -> Option<(Ipv4Addr, Endpoint)>,
+) -> io::Result<(Uuid, TcpStream)> {
     let remote = wire::handshake(&mut stream, id).await?;
     if remote >= id {
+        // A peer with only a cached IP cannot know who should initiate.
+        // Keep the lower session as dialer, even without any UDP delivery.
+        if let Some((local, endpoint)) = callback() {
+            drop(stream);
+            return dial(local, endpoint, id, remote).await;
+        }
         return Err(io::Error::other("Wrong initiator"));
     }
     Ok((remote, stream))
@@ -250,6 +394,85 @@ async fn accept(mut stream: TcpStream, id: Uuid) -> io::Result<(Uuid, TcpStream)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retry_only_missing_idle_addresses_even_in_an_active_room() {
+        let now = Instant::now();
+        let h = Hint::new([192, 168, 1, 2].into(), now);
+        let idle = HashSet::new();
+        let busy = HashSet::from([h.ip]);
+        let id = Uuid::from_u128(1);
+        let mut active = Active::from([(id, [192, 168, 1, 3].into())]);
+        assert!(!h.due(now, &active, &idle, &idle));
+        assert!(h.due(h.next, &active, &idle, &idle));
+        assert!(!h.due(h.next, &active, &busy, &idle));
+        assert!(!h.due(h.next, &active, &idle, &busy));
+        active.insert(id, h.ip);
+        assert!(!h.due(h.next, &active, &idle, &idle));
+    }
+
+    #[test]
+    fn unicast_precedes_tcp_and_slow_retries_are_bounded() {
+        let now = Instant::now();
+        let mut h = Hint::new([192, 168, 1, 2].into(), now);
+        assert_eq!(h.next, now + INITIAL_WAIT);
+        for delay in [2, 4, 8, 16, 32, 60, 60] {
+            let due = h.next;
+            assert_eq!(h.advance(due), delay != 2);
+            assert_eq!(h.next - due, Duration::from_secs(delay));
+        }
+    }
+
+    #[tokio::test]
+    async fn only_one_side_remembers_the_peer_and_udp_is_unavailable() -> io::Result<()> {
+        let ip = Ipv4Addr::LOCALHOST;
+        let lower = Uuid::from_u128(1);
+        let higher = Uuid::from_u128(2);
+        let low = TcpListener::bind((ip, 0)).await?;
+        let high = TcpListener::bind((ip, 0)).await?;
+        let server = |listener: &TcpListener| (ip, listener.local_addr().unwrap().port());
+        let (client, host) = tokio::try_join!(direct(ip, server(&high), lower), async {
+            accept(high.accept().await?.0, higher, || None).await
+        })?;
+        assert_eq!((client.0, host.0), (higher, lower));
+        assert_eq!(client.1.local_addr()?, host.1.peer_addr()?);
+        drop((client, host));
+
+        // Only the higher session knows the address. It requests a callback,
+        // then accepts the actual signaling connection from the lower session.
+        let (probe, client, host) = timeout(Duration::from_secs(3), async {
+            tokio::join!(
+                direct(ip, server(&low), higher),
+                async { accept(low.accept().await?.0, lower, || Some((ip, server(&high)))).await },
+                async { accept(high.accept().await?.0, higher, || None).await }
+            )
+        })
+        .await?;
+        assert!(probe.is_err());
+        let (client, host) = (client?, host?);
+        assert_eq!((client.0, host.0), (higher, lower));
+        assert_eq!(client.1.local_addr()?, host.1.peer_addr()?);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn simultaneous_reconnect_keeps_only_the_lower_dialer() -> io::Result<()> {
+        let ip = Ipv4Addr::LOCALHOST;
+        let low = TcpListener::bind((ip, 0)).await?;
+        let high = TcpListener::bind((ip, 0)).await?;
+        let a = Uuid::from_u128(1);
+        let b = Uuid::from_u128(2);
+        let (out_a, in_a, out_b, in_b) = tokio::join!(
+            direct(ip, (ip, high.local_addr()?.port()), a),
+            async { accept(low.accept().await?.0, a, || None).await },
+            direct(ip, (ip, low.local_addr()?.port()), b),
+            async { accept(high.accept().await?.0, b, || None).await }
+        );
+        assert_eq!(out_a?.0, b);
+        assert_eq!(in_b?.0, a);
+        assert!(in_a.is_err() && out_b.is_err());
+        Ok(())
+    }
     #[tokio::test]
     async fn only_lower_session_can_initiate() -> io::Result<()> {
         for (incoming, allowed) in [(1, true), (2, false), (3, false)] {
@@ -258,7 +481,7 @@ mod tests {
             let (server, _) = listener.accept().await?;
             let (_, result) = tokio::join!(
                 wire::handshake(&mut client, Uuid::from_u128(incoming)),
-                accept(server, Uuid::from_u128(2))
+                accept(server, Uuid::from_u128(2), || None)
             );
             assert_eq!(result.is_ok(), allowed);
         }
